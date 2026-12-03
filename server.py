@@ -19,6 +19,8 @@ from adapters import CATALOG, poll
 
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
+ICONS = {f'/icons/{path.name}': path for path in (STATIC / 'icons').iterdir()
+         if path.is_file() and path.suffix in ('.png', '.svg')}
 LOCK = Lock()
 WORKERS = ThreadPoolExecutor(max_workers=8)
 SESSIONS = {}
@@ -138,6 +140,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in files:
             name, media = files[path]
             return self.respond(200, (STATIC / name).read_bytes(), media)
+        if path in ICONS:
+            icon = ICONS[path]
+            media = 'image/svg+xml' if icon.suffix == '.svg' else 'image/png'
+            return self.respond(200, icon.read_bytes(), media)
         if path == '/healthz':
             return self.respond(200, {'ok': True})
         if path == '/api/session':

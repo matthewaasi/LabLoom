@@ -35,3 +35,11 @@ Connect the UPS over USB to a machine running apcupsd, then point LabLoom at tha
 ## Local development
 
 Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Use the app's **Test connection** button to confirm an integration against your installed version.
+
+## Dashboard sections and defaults
+
+**Manage** lists integrations alphabetically. Use **Edit dashboard order** to arrange cards on the overview. The **Dashboard Section** field accepts an existing section or a new name.
+
+For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving. Website links have no default address.
+
+Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), and [Immich](https://github.com/immich-app/immich) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, UniFi, and APC. Brand marks belong to their respective owners.

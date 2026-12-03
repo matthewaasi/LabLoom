@@ -5,3 +5,12 @@ main{max-width:1260px;margin:auto;padding:2.25rem 1.25rem}h1,h2,p{margin:0}h1{fo
 dl{display:flex;flex-wrap:wrap;gap:.45rem;margin:.9rem 0 0}dl div{background:#141822;border-radius:7px;padding:.45rem .6rem;flex:1 1 auto}dt{color:var(--muted);font-size:.83rem}dd{margin:0;font-weight:650;overflow-wrap:anywhere}
 dialog{max-height:90vh;width:min(510px,calc(100% - 2rem));border:1px solid var(--line);border-radius:14px;background:var(--panel);color:inherit;padding:1.25rem}dialog::backdrop{background:#060810bb}.dialog-head,.two{display:flex;justify-content:space-between;align-items:center;gap:.7rem}.two label{flex:1;min-width:0}label{display:grid;gap:.35rem;font-size:.9rem;color:var(--muted);margin:.65rem 0}input,select{width:100%;background:#121620;color:#edf0f8;border:1px solid var(--line);border-radius:7px;padding:.5rem .65rem}.check{display:flex;align-items:center}.check input{width:auto}#test-result{margin:.65rem 0;color:#cbd1ff;overflow-wrap:anywhere}#auth{max-width:430px;margin:5vh auto}.filter{margin:0}
 @media(max-width:575px){.heading{align-items:stretch;flex-direction:column}header{flex-wrap:wrap}main{padding-top:1.4rem}.two{display:block}}
+.service-icon {
+  flex: 0 0 36px;
+  object-fit: contain;
+  padding: 4px;
+}
+.field-help {
+  color: var(--muted);
+  font-size: .875rem;
+}

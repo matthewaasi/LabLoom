@@ -8,6 +8,20 @@ const element = (tag, text, className) => {
 const state = { services: [], catalog: {}, manage: false, session: false };
 const editor = $('#editor');
 const form = $('#integration-form');
+const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const defaults = {
+  apcups: ['tcp', 3551], audiobookshelf: ['http', 13378], deluge: ['http', 8112],
+  immich: ['http', 2283], jellyfin: ['http', 8096], plex: ['http', 32400],
+  qbittorrent: ['http', 8080], radarr: ['http', 7878], slskd: ['http', 5030],
+  sonarr: ['http', 8989], unifi: ['https', 443]
+};
+
+function suggestedAddress(kind) {
+  const endpoint = defaults[kind];
+  if (!endpoint) return '';
+  const [scheme, port] = endpoint;
+  return scheme + '://' + window.location.hostname + ':' + port;
+}
 
 async function api(path, body) {
   const options = body === undefined ? {} : {
@@ -40,7 +54,11 @@ function render() {
     ? [online + ' online', errors ? errors + ' need attention' : '', state.services.length + ' configured'].filter(Boolean).join(' · ')
     : 'Your homelab at a glance';
   const nodes = [];
-  for (const group of new Set(matches.map(service => service.group))) {
+  if (state.manage && !state.dashboardOrder && matches.length) {
+    const grid = element('div', undefined, 'grid');
+    grid.append(...matches.sort((a, b) => byName.compare(a.name, b.name)).map(card));
+    nodes.push(grid);
+  } else for (const group of new Set(matches.map(service => service.group))) {
     const section = element('section', undefined, 'group');
     section.append(element('h2', group));
     const grid = element('div', undefined, 'grid');
@@ -61,8 +79,15 @@ function render() {
   }
   container.replaceChildren(...nodes);
   $('#manage').textContent = state.manage ? 'Done' : 'Manage';
+  $('#page-title').textContent = state.manage ? 'Integrations' : 'Overview';
   if (state.manage) {
     const actions = element('div', undefined, 'manage-footer');
+    if (state.services.length > 1) {
+      actions.append(button(state.dashboardOrder ? 'Sort integrations A–Z' : 'Edit dashboard order', () => {
+        state.dashboardOrder = !state.dashboardOrder;
+        render();
+      }));
+    }
     if (state.passwordless) {
       actions.append(button('Require a password', () => {
         $('#password-form').reset();
@@ -84,7 +109,16 @@ function card(service) {
   const result = service.snapshot;
   const article = element('article', undefined, 'card');
   const top = element('div', undefined, 'card-head');
-  top.append(element('span', state.catalog[service.kind][0].slice(0, 2), 'badge'));
+  if (defaults[service.kind]) {
+    const icon = element('img', undefined, 'badge service-icon');
+    icon.alt = '';
+    icon.src = '/icons/' + service.kind + (service.kind === 'jellyfin' ? '.svg' : '.png');
+    top.append(icon);
+  } else {
+    const badge = element('span', '↗', 'badge');
+    badge.setAttribute('aria-hidden', 'true');
+    top.append(badge);
+  }
   const title = element(service.url.startsWith('tcp:') ? 'span' : 'a', service.name, 'card-name');
   if (title.tagName === 'A') {
     title.href = service.url;
@@ -105,12 +139,13 @@ function card(service) {
   if (metrics.children.length) article.append(metrics);
   if (state.manage) {
     const actions = element('div', undefined, 'card-actions');
-    actions.append(button('Edit', () => edit(service)),
+    actions.append(button('Edit', () => edit(service)));
+    if (state.dashboardOrder) actions.append(
       button('Earlier', () => update('move', {id:service.id, direction:'up'})),
-      button('Later', () => update('move', {id:service.id, direction:'down'})),
-      button('Remove', () => {
-        if (confirm('Remove ' + service.name + '?')) update('delete', {id:service.id});
-      }));
+      button('Later', () => update('move', {id:service.id, direction:'down'})));
+    actions.append(button('Remove', () => {
+      if (confirm('Remove ' + service.name + '?')) update('delete', {id:service.id});
+    }));
     article.append(actions);
   }
   return article;
@@ -126,15 +161,25 @@ async function update(action, data) {
 }
 
 let editing;
+let previousSuggestion;
 function edit(service) {
   editing = service;
   form.reset();
   $('#editor-title').textContent = service ? 'Edit integration' : 'Add integration';
-  $('#kind').replaceChildren(...Object.entries(state.catalog).map(([kind, [name]]) => {
+  previousSuggestion = '';
+  $('#kind').replaceChildren(...Object.entries(state.catalog)
+    .sort(([, [first]], [, [second]]) => byName.compare(first, second))
+    .map(([kind, [name]]) => {
     const item = element('option', name);
     item.value = kind;
     return item;
   }));
+  $('#sections').replaceChildren(...[...new Set(state.services.map(item => item.group))]
+    .sort(byName.compare).map(section => {
+      const option = element('option');
+      option.value = section;
+      return option;
+    }));
   if (service) {
     for (const key of ['kind', 'name', 'group', 'url']) form.elements[key].value = service[key];
     form.elements.allow_self_signed.checked = service.allow_self_signed;
@@ -148,7 +193,11 @@ function fields() {
   const [name, group, credentials] = state.catalog[kind];
   form.elements.name.placeholder = name;
   form.elements.group.placeholder = group;
-  form.elements.url.placeholder = kind === 'apcups' ? 'tcp://192.168.1.10:3551' : 'http://192.168.1.10:8080';
+  const suggestion = suggestedAddress(kind);
+  const address = form.elements.url;
+  if (!editing && (!address.value.trim() || address.value === previousSuggestion)) address.value = suggestion;
+  address.placeholder = suggestion || 'https://example.com';
+  previousSuggestion = suggestion;
   const labels = {key:'API key or token', username:'Username', password:'Password',
     site_id:'UniFi site ID (optional)', device_id:'Gateway device ID (optional)'};
   $('#credentials').replaceChildren(...credentials.map(field => {
@@ -207,7 +256,7 @@ form.onsubmit = async event => {
 };
 
 $('#add').onclick = () => edit();
-$('#manage').onclick = () => { state.manage = !state.manage; render(); };
+$('#manage').onclick = () => { state.manage = !state.manage; state.dashboardOrder = false; render(); };
 $('#filter').oninput = render;
 
 let refreshing = false;
