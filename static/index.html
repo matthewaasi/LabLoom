@@ -3,9 +3,10 @@
 <body>
 <header><a class="brand" href="/"> <span class="mark" aria-hidden="true">▦</span> LabLoom</a><div class="actions" id="actions" hidden><button id="manage">Manage</button><button id="add" class="primary">+ Add integration</button></div></header>
 <main>
-<section id="auth" hidden><h1 id="auth-title"></h1><form id="auth-form"><label>Admin password<input name="password" type="password" required maxlength="256"></label><button class="primary">Continue</button></form></section>
+<section id="auth" hidden><h1 id="auth-title"></h1><form id="auth-form"><label>Admin password<input name="password" type="password" required maxlength="256"></label><div class="actions"><button class="primary" id="auth-submit">Continue</button><button type="button" id="skip-password" hidden>Continue without a password</button></div></form></section>
 <section id="dashboard" hidden><div class="heading"><div><h1>Overview</h1><p id="summary"></p></div><label class="filter">Filter integrations<input id="filter" type="search" placeholder="Search by name or group"></label></div><div id="groups"></div></section>
 <p id="notice" role="status"></p>
 </main>
+<dialog id="password-editor"><form id="password-form"><h2>Require a password</h2><label>Admin password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label><p id="password-error" role="status"></p><div class="actions"><button type="button" id="cancel-password">Cancel</button><button class="primary">Set password</button></div></form></dialog>
 <dialog id="editor"><form id="integration-form"><div class="dialog-head"><h2 id="editor-title">Add integration</h2><button type="button" id="close" aria-label="Close">×</button></div><label>Integration<select name="kind" id="kind"></select></label><div class="two"><label>Name<input name="name" maxlength="80"></label><label>Group<input name="group" maxlength="80"></label></div><label>Service address<input name="url" required></label><div id="credentials"></div><label class="check"><input type="checkbox" name="allow_self_signed"> Allow an unverified HTTPS certificate</label><p id="test-result" role="status"></p><div class="actions"><button type="button" id="test">Test connection</button><button class="primary">Save integration</button></div></form></dialog>
 </body></html>

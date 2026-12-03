@@ -1,12 +1,12 @@
 # LabLoom
 
-A browser-configured dashboard for self-hosted services. Add, test, edit, group, and reorder cards from the dashboard. The first visit sets up an admin password. Integrations read metrics from the server, so your browser never needs the service credentials.
+A browser-configured dashboard for self-hosted services. Add, test, edit, group, and reorder cards from the dashboard. On the first visit, you can continue without a password or set an admin password. Integrations read metrics from the server, so your browser never needs the service credentials.
 
 ## Unraid
 
 Build the Dockerfile from this checkout with `docker build -t labloom:local .`, or use the GHCR image after the repository's Container image workflow publishes it. For this project the intended image is `ghcr.io/matthewaasi/labloom:latest`. GHCR package visibility must permit whatever account pulls it.
 
-Under **Docker → Add Container** set the Repository to the image, use Bridge networking, map a free host port to container port **8080**, and map an appdata folder such as `/mnt/user/appdata/labloom` to **/data** with read/write access. The folder needs to be writable by UID/GID **1000:1000**. Open the mapped port on your Unraid host and create a 12-character or longer admin password. Keep appdata private and back it up. Integration credentials are stored in the local state file. Keep the app on your LAN, or terminate HTTPS at a trusted reverse proxy and set `LABLOOM_SECURE_COOKIE=1`.
+Under **Docker → Add Container** set the Repository to the image, use Bridge networking, map a free host port to container port **8080**, and map an appdata folder such as `/mnt/user/appdata/labloom` to **/data** with read/write access. The folder needs to be writable by UID/GID **1000:1000**. Open the mapped port on your Unraid host and choose **Continue without a password** or set a password of at least 12 characters. Use **Manage** to turn password protection on or off. In passwordless mode, anyone who can reach LabLoom can manage its integrations. Keep appdata private and back it up. Integration credentials are stored in the local state file. Keep passwordless installs on a trusted LAN. For password-protected installs behind a trusted HTTPS reverse proxy, set `LABLOOM_SECURE_COOKIE=1`.
 
 Use service addresses reachable **from the container**. A bare Docker container name requires a shared user-defined Docker network. Use each app's base URL, including a reverse-proxy path prefix if needed.
 

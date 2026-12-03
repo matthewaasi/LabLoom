@@ -63,11 +63,19 @@ function render() {
   $('#manage').textContent = state.manage ? 'Done' : 'Manage';
   if (state.manage) {
     const actions = element('div', undefined, 'manage-footer');
-    actions.append(button('Sign out', async () => {
-      await api('logout', {});
-      state.manage = false;
-      await showSession();
-    }));
+    if (state.passwordless) {
+      actions.append(button('Require a password', () => {
+        $('#password-form').reset();
+        $('#password-error').textContent = '';
+        $('#password-editor').showModal();
+      }));
+    } else {
+      actions.append(button('Turn off password', async () => {
+        if (confirm('Anyone who can reach LabLoom will be able to manage integrations. Turn off the password?')) {
+          await changeAccess('passwordless', {});
+        }
+      }), button('Sign out', () => changeAccess('logout', {})));
+    }
     container.append(actions);
   }
 }
@@ -223,10 +231,13 @@ async function refresh(force = false) {
 async function showSession() {
   const session = await api('session');
   state.session = session.authenticated;
+  state.passwordless = session.passwordless;
   $('#auth').hidden = state.session;
   $('#dashboard').hidden = !state.session;
   $('#actions').hidden = !state.session;
   $('#auth-title').textContent = session.configured ? 'Sign in to LabLoom' : 'Set up LabLoom';
+  $('#auth-submit').textContent = session.configured ? 'Sign in' : 'Set password';
+  $('#skip-password').hidden = session.configured;
   const password = $('#auth-form').elements.password;
   password.autocomplete = session.configured ? 'current-password' : 'new-password';
   password.minLength = session.configured ? 1 : 12;
@@ -243,5 +254,31 @@ async function showSession() {
   };
   if (state.session) await refresh(true);
 }
+
+async function changeAccess(action, data) {
+  try {
+    await api(action, data);
+    $('#notice').textContent = '';
+    state.manage = false;
+    await showSession();
+  } catch (error) {
+    $('#notice').textContent = error.message;
+  }
+}
+
+$('#skip-password').onclick = () => changeAccess('setup', {passwordless: true});
+$('#cancel-password').onclick = () => $('#password-editor').close();
+$('#password-form').onsubmit = async event => {
+  event.preventDefault();
+  try {
+    await api('password', {password: event.currentTarget.elements.password.value});
+    $('#password-form').reset();
+    $('#password-editor').close();
+    state.manage = false;
+    await showSession();
+  } catch (error) {
+    $('#password-error').textContent = error.message;
+  }
+};
 showSession().catch(error => { $('#notice').textContent = error.message; });
 setInterval(refresh, 2000);

@@ -24,7 +24,7 @@ WORKERS = ThreadPoolExecutor(max_workers=8)
 SESSIONS = {}
 ATTEMPTS = {}
 CACHE = {}
-STATE = {'password': None, 'services': []}
+STATE = {'password': None, 'passwordless': False, 'services': []}
 
 
 def save(value):
@@ -141,7 +141,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/healthz':
             return self.respond(200, {'ok': True})
         if path == '/api/session':
-            return self.respond(200, {'configured': bool(STATE['password']), 'authenticated': self.authenticated()})
+            with LOCK:
+                session = {'configured': bool(STATE['password']) or STATE['passwordless'],
+                           'passwordless': STATE['passwordless'], 'authenticated': self.authenticated()}
+            return self.respond(200, session)
         if not self.authenticated():
             return self.respond(401, {'error': 'Sign in to continue.'})
         if path == '/api/dashboard':
@@ -152,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(404, {'error': 'Page not found.'})
 
     def authenticated(self):
-        return SESSIONS.get(self.token(), 0) > time.time()
+        return STATE['passwordless'] or SESSIONS.get(self.token(), 0) > time.time()
 
     def token(self):
         cookie = SimpleCookie()
@@ -176,6 +179,19 @@ class Handler(BaseHTTPRequestHandler):
     def post(self, path, data):
         if path in ('/api/setup', '/api/login'):
             return self.sign_in(path, data)
+        if path == '/api/passwordless':
+            with LOCK:
+                if not self.authenticated():
+                    return self.respond(401, {'error': 'Sign in to continue.'})
+                save({'password': None, 'passwordless': True})
+                SESSIONS.clear()
+            return self.respond(200, {'ok': True})
+        if path == '/api/password':
+            with LOCK:
+                if not STATE['passwordless']:
+                    return self.respond(409, {'error': 'A password is already required or setup is incomplete.'})
+                self.enable_password(data.get('password'))
+            return self.respond(200, {'ok': True})
         if not self.authenticated():
             return self.respond(401, {'error': 'Sign in to continue.'})
         if path == '/api/logout':
@@ -209,23 +225,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def sign_in(self, path, data):
         password = data.get('password', '')
-        if not isinstance(password, str) or not 1 <= len(password) <= 256:
-            raise ValueError('Enter a valid password.')
         with LOCK:
+            existing = STATE['password']
+            if path == '/api/setup' and (existing or STATE['passwordless']):
+                return self.respond(409, {'error': 'LabLoom is already set up.'})
+            if path == '/api/setup' and data.get('passwordless') is True:
+                save({'password': None, 'passwordless': True})
+                return self.respond(200, {'ok': True})
+            if not isinstance(password, str) or not 1 <= len(password) <= 256:
+                raise ValueError('Enter a valid password.')
             now = time.time()
             address = self.client_address[0]
             recent = [attempt for attempt in ATTEMPTS.get(address, []) if now - attempt < 60]
             if len(recent) >= 6:
                 return self.respond(429, {'error': 'Too many attempts. Try again in a minute.'})
             ATTEMPTS[address] = recent + [now]
-            existing = STATE['password']
             if path == '/api/setup':
-                if existing:
-                    return self.respond(409, {'error': 'LabLoom is already set up.'})
-                if len(password) < 12:
-                    raise ValueError('Use at least 12 characters.')
-                salt = secrets.token_hex(16)
-                save({'password': {'salt': salt, 'digest': password_hash(password, salt)}})
+                self.enable_password(password)
             elif not existing or not hmac.compare_digest(existing['digest'], password_hash(password, existing['salt'])):
                 return self.respond(401, {'error': 'Incorrect password.'})
             ATTEMPTS.pop(address, None)
@@ -236,6 +252,14 @@ class Handler(BaseHTTPRequestHandler):
             SESSIONS[token] = now + 86400
         secure = '; Secure' if os.getenv('LABLOOM_SECURE_COOKIE') == '1' else ''
         self.respond(200, {'ok': True}, headers={'Set-Cookie': f'labloom={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400{secure}'})
+
+    @staticmethod
+    def enable_password(password):
+        if not isinstance(password, str) or not 12 <= len(password) <= 256:
+            raise ValueError('Use a password between 12 and 256 characters.')
+        salt = secrets.token_hex(16)
+        save({'password': {'salt': salt, 'digest': password_hash(password, salt)}, 'passwordless': False})
+        SESSIONS.clear()
 
 
 if __name__ == '__main__':
