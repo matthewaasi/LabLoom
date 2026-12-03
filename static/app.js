@@ -12,7 +12,7 @@ const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true
 const defaults = {
   apcups: ['tcp', 3551], audiobookshelf: ['http', 13378], deluge: ['http', 8112],
   immich: ['http', 2283], jellyfin: ['http', 8096], plex: ['http', 32400],
-  qbittorrent: ['http', 8080], radarr: ['http', 7878], slskd: ['http', 5030],
+  qbittorrent: ['http', 8080], radarr: ['http', 7878], sabnzbd: ['http', 8080], slskd: ['http', 5030],
   sonarr: ['http', 8989], unifi: ['https', 443]
 };
 
@@ -112,7 +112,8 @@ function card(service) {
   if (defaults[service.kind]) {
     const icon = element('img', undefined, 'badge service-icon');
     icon.alt = '';
-    icon.src = '/icons/' + service.kind + (service.kind === 'jellyfin' ? '.svg' : '.png');
+    const vector = ['jellyfin', 'sabnzbd'].includes(service.kind);
+    icon.src = '/icons/' + service.kind + (vector ? '.svg' : '.png');
     top.append(icon);
   } else {
     const badge = element('span', service.kind === 'unraid' ? '▦' : '↗', 'badge');
@@ -230,6 +231,18 @@ function fields() {
   }));
   $('#integration-options').replaceChildren(...(state.options[kind] || []).map(([field, title]) => {
     const label = element('label', title, field === 'viewer_details' ? 'check' : undefined);
+    if (field === 'rate_unit') {
+      const select = element('select');
+      select.name = field;
+      for (const unit of ['Mbps', 'MiB/s']) {
+        const option = element('option', unit);
+        option.value = unit;
+        select.append(option);
+      }
+      select.value = (editing?.kind === kind && editing[field]) || 'Mbps';
+      label.append(select);
+      return label;
+    }
     const input = element('input');
     input.name = field;
     input.type = field === 'viewer_details' ? 'checkbox' : field === 'local_password' ? 'password' : 'text';
@@ -321,6 +334,61 @@ form.onsubmit = async event => {
 $('#add').onclick = () => edit();
 $('#manage').onclick = () => { state.manage = !state.manage; state.dashboardOrder = false; render(); };
 $('#filter').oninput = render;
+
+const settingsEditor = $('#settings-editor');
+const pollForm = $('#settings-form');
+const pollFields = $('#poll-fields');
+const settingsStatus = $('#settings-status');
+const saveSettings = $('#save-settings');
+
+$('#settings').onclick = async () => {
+  pollFields.replaceChildren();
+  settingsStatus.textContent = 'Loading settings…';
+  saveSettings.disabled = true;
+  settingsEditor.showModal();
+  try {
+    const data = await api('settings');
+    const kinds = Object.keys(data.defaults).sort((a, b) => byName.compare(state.catalog[a]?.[0] || a, state.catalog[b]?.[0] || b));
+    pollFields.replaceChildren(...kinds.map(kind => {
+      const label = element('label', state.catalog[kind]?.[0] || kind);
+      const input = element('input');
+      input.name = kind;
+      input.type = 'number';
+      input.min = data.min;
+      input.max = data.max;
+      input.step = '1';
+      input.value = data.poll_intervals[kind] ?? '';
+      input.placeholder = `Default ${data.defaults[kind]}s`;
+      label.append(input);
+      return label;
+    }));
+    settingsStatus.textContent = '';
+    saveSettings.disabled = false;
+  } catch (error) {
+    settingsStatus.textContent = error.message;
+  }
+};
+$('#close-settings').onclick = () => settingsEditor.close();
+$('#reset-polling').onclick = () => {
+  for (const input of pollFields.querySelectorAll('input')) input.value = '';
+};
+pollForm.onsubmit = async event => {
+  event.preventDefault();
+  if (saveSettings.disabled) return;
+  saveSettings.disabled = true;
+  settingsStatus.textContent = 'Saving settings…';
+  const intervals = Object.fromEntries([...new FormData(pollForm)]
+    .filter(([, value]) => value !== '').map(([kind, value]) => [kind, Number(value)]));
+  try {
+    await api('settings', {poll_intervals: intervals});
+    settingsEditor.close();
+    await refresh(true);
+  } catch (error) {
+    settingsStatus.textContent = error.message;
+  } finally {
+    saveSettings.disabled = false;
+  }
+};
 
 let refreshing = false;
 async function refresh(force = false) {

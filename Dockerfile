@@ -4,6 +4,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY server.py adapters.py metrics.py ./
 COPY static ./static
+COPY assets/labloom-icon.png ./assets/labloom-icon.png
 RUN mkdir /data && chown 1000:1000 /data
 USER 1000:1000
 EXPOSE 8080

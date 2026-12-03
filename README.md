@@ -15,6 +15,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Radarr, Sonarr | API key | Queue, import warnings, health, missing media, calendar and free space |
 | slskd | Read-only API key | Connection, active or queued transfers, average transfer rates and share stats |
 | qBittorrent | WebUI credentials | Transfer rates, states, session totals, disk space and optional category filter |
+| SABnzbd | API Key from Config → General | Queue status, throughput, remaining size, disk space, post-processing and history |
 | Deluge | WebUI password | Daemon connection, rates, torrent states, peers and disk space |
 | Jellyfin | API key | Playing, paused, transcodes, libraries, recently added and session details |
 | Plex | Plex server token | Playing, paused, transcodes, local/remote streams, libraries and session details |
@@ -25,7 +26,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Unraid Host | Read-only host collector mount | Host CPU, RAM, and Intel iGPU engine usage |
 | Website link | HTTP(S) URL | Clickable link and optional HTTP status, latency and timestamp |
 
-Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that the service does not supply show **Unavailable**. Use **Test connection** to see how many selections returned data. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
+Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that the service does not supply show **Unavailable**. Use **Test connection** to see how many selections returned data. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. qBittorrent and Deluge can display separate rates or a combined download/upload row in Mbps or MiB/s. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
 
 ### UniFi WAN
 
@@ -54,10 +55,14 @@ CPU usage is based on host CPU counter deltas. RAM used is total less available 
 
 Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Run `python3 -m unittest discover -s tests` for the mocked API checks. Use the app's **Test connection** button to confirm an integration against your installed version.
 
+## Polling settings
+
+Open **Settings** to configure the polling interval for each integration type. Enter a whole number from 2 to 3600 seconds, or leave it blank to use the default. Changes apply to all cards of that type and persist in appdata. The dashboard checks for new samples every two seconds while open, and **Test connection** runs immediately.
+
 ## Dashboard sections and defaults
 
 **Manage** lists integrations alphabetically. Use **Edit dashboard order** to arrange cards on the overview. The **Dashboard Section** field accepts an existing section or a new name.
 
 For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving. Website links have no default address.
 
-Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), and [Immich](https://github.com/immich-app/immich) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, UniFi, and APC. Brand marks belong to their respective owners.
+Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), [Immich](https://github.com/immich-app/immich), and [SABnzbd](https://github.com/sabnzbd/sabnzbd/blob/develop/icons/logo-arrow.svg) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, UniFi, and APC. Brand marks belong to their respective owners.

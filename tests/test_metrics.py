@@ -74,6 +74,44 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(deluge['Daemon connection'], 'Disconnected')
         self.assertIsNone(deluge['Download rate'])
 
+    def test_torrent_rate_units_and_combined_category_rate(self):
+        metrics, _ = collect('qbittorrent', {
+            '/api/v2/transfer/info': {'dl_info_speed': 9999, 'up_info_speed': 8888},
+            '/api/v2/torrents/info': [{'dlspeed': 1048576, 'upspeed': 524288}, {'dlspeed': 0, 'upspeed': 0}],
+        }, category='movies', rate_unit='MiB/s', metrics=['rates'])
+        self.assertEqual(metrics, {'Download / upload rates': '↓ 1.00 MiB/s · ↑ 0.50 MiB/s'})
+        with patch('metrics.Client.request', side_effect=[{'result': True}, {'result': {
+            'connected': True, 'torrents': {}, 'stats': {'download_rate': 1000000, 'upload_rate': 0},
+        }}]):
+            deluge, _ = collect_metrics({'kind': 'deluge', 'url': 'http://lab.test', 'metrics': ['rates']})
+        self.assertEqual(deluge, {'Download / upload rates': '↓ 8.00 Mbps · ↑ 0.00 Mbps'})
+
+    def test_sabnzbd_reads_queue_and_optional_history(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        def request(path, **kwargs):
+            params = parse_qs(urlsplit(path).query)
+            self.assertEqual(params['apikey'], ['secret+key'])
+            if params['mode'] == ['queue']:
+                return {'queue': {'status': 'Downloading', 'noofslots_total': 3, 'noofslots': 1, 'kbpersec': '1024',
+                                  'sizeleft': '2.1 GB', 'slots': [{'filename': 'Archive', 'percentage': '45'}]}}
+            if params.get('failed_only') == ['1']:
+                return {'history': {'noofslots': 2}}
+            raise ValueError('History access denied')
+
+        with patch('metrics.Client.request', side_effect=request):
+            record = clean({'kind': 'sabnzbd', 'url': 'http://lab.test', 'key': 'secret+key',
+                            'metrics': ['queued', 'down_rate', 'queue', 'failed', 'history']})
+            metrics, _ = collect_metrics(record)
+        self.assertEqual(metrics['Queued downloads'], 3)
+        self.assertEqual(metrics['Download rate'], '8.39 Mbps')
+        self.assertEqual(metrics['Queue details'], ['Archive · 45.0%'])
+        self.assertEqual(metrics['Failed jobs'], 2)
+        self.assertIsNone(metrics['Recent history'])
+        with patch('metrics.Client.request', return_value={'status': False, 'error': 'API Key Incorrect'}):
+            with self.assertRaisesRegex(ValueError, 'Verify the API key'):
+                collect_metrics(record)
+
     def test_media_sessions_exclude_paused_from_playing(self):
         jellyfin, _ = collect('jellyfin', {'/Sessions': [
             {'NowPlayingItem': {'Name': 'Film'}, 'PlayState': {'IsPaused': True}},

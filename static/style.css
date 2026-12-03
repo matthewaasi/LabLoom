@@ -37,3 +37,16 @@ dl .metric-rows {
   font-size: .875rem;
   font-weight: 400;
 }
+#poll-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 0 .75rem;
+  margin: .35rem 0;
+}
+#settings-status {
+  margin: .45rem 0;
+  color: var(--muted);
+}
+.brand .mark {
+  background: transparent;
+}

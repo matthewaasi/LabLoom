@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 CATALOG = {
     'radarr': ('Radarr', 'Downloads', ['key']),
     'sonarr': ('Sonarr', 'Downloads', ['key']),
+    'sabnzbd': ('SABnzbd', 'Downloads', ['key']),
     'slskd': ('slskd', 'Downloads', ['key']),
     'qbittorrent': ('qBittorrent', 'Downloads', ['username', 'password']),
     'deluge': ('Deluge', 'Downloads', ['password']),

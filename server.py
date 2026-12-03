@@ -1,7 +1,6 @@
 """LabLoom's local dashboard server."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import pbkdf2_hmac
-from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +19,7 @@ from metrics import METRICS, OPTIONS, collect_metrics, selected
 
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
+LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
 ICONS = {f'/icons/{path.name}': path for path in (STATIC / 'icons').iterdir()
          if path.is_file() and path.suffix in ('.png', '.svg')}
 LOCK = Lock()
@@ -28,7 +28,23 @@ SECRET_FIELDS = {'key', 'password', 'username', 'local_username', 'local_passwor
 SESSIONS = {}
 ATTEMPTS = {}
 CACHE = {}
-STATE = {'password': None, 'passwordless': False, 'services': []}
+STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_intervals': {}}
+POLL_DEFAULTS = {kind: {'unraid': 2, 'unifi': 4}.get(kind, 20) for kind in CATALOG}
+POLL_MIN, POLL_MAX = 2, 3600
+
+
+def clean_poll_intervals(intervals):
+    if not isinstance(intervals, dict):
+        raise ValueError('Provide a polling interval for each integration type you want to change.')
+    overrides = {}
+    for kind, seconds in intervals.items():
+        if kind not in POLL_DEFAULTS:
+            raise ValueError('Unknown integration type in polling settings.')
+        if type(seconds) is not int or not POLL_MIN <= seconds <= POLL_MAX:
+            raise ValueError(f'{CATALOG[kind][0]} must poll between {POLL_MIN} and {POLL_MAX} seconds.')
+        if seconds != POLL_DEFAULTS[kind]:
+            overrides[kind] = seconds
+    return overrides
 
 
 def save(value):
@@ -72,6 +88,8 @@ def clean(data, old=None):
     for field, _ in OPTIONS.get(kind, []):
         value = data.get(field, same_kind.get(field, ''))
         record[field] = value is True if field == 'viewer_details' else str(value).strip()[:256]
+    if record.get('rate_unit') not in (None, '', 'Mbps', 'MiB/s'):
+        raise ValueError('Choose Mbps or MiB/s for transfer rates.')
     fields_requested = data.get('metrics', same_kind.get('metrics'))
     if fields_requested is not None:
         allowed = {field['id'] for field in METRICS[kind]}
@@ -119,12 +137,13 @@ def service_view(record):
 def schedule():
     with LOCK:
         now = time.time()
+        intervals = STATE.get('poll_intervals', {})
         for record in STATE['services']:
             if record['kind'] == 'link' and not selected(record):
                 CACHE[record['id']] = {'status': 'link'}
                 continue
             cached = CACHE.get(record['id'], {})
-            interval = {'unraid': 1, 'unifi': 4}.get(record['kind'], 20)
+            interval = intervals.get(record['kind'], POLL_DEFAULTS[record['kind']])
             if cached.get('running') or now - cached.get('checked', 0) < interval:
                 continue
             CACHE[record['id']] = cached | {'running': True}
@@ -155,6 +174,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in files:
             name, media = files[path]
             return self.respond(200, (STATIC / name).read_bytes(), media)
+        if path == '/favicon.png':
+            return self.respond(200, LOGO.read_bytes(), 'image/png')
         if path in ICONS:
             icon = ICONS[path]
             media = 'image/svg+xml' if icon.suffix == '.svg' else 'image/png'
@@ -168,6 +189,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, session)
         if not self.authenticated():
             return self.respond(401, {'error': 'Sign in to continue.'})
+        if path == '/api/settings':
+            with LOCK:
+                overrides = STATE.get('poll_intervals', {}).copy()
+            return self.respond(200, {'poll_intervals': overrides, 'defaults': POLL_DEFAULTS,
+                                      'min': POLL_MIN, 'max': POLL_MAX})
         if path == '/api/dashboard':
             schedule()
             with LOCK:
@@ -215,6 +241,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {'ok': True})
         if not self.authenticated():
             return self.respond(401, {'error': 'Sign in to continue.'})
+        if path == '/api/settings':
+            intervals = clean_poll_intervals(data.get('poll_intervals'))
+            with LOCK:
+                save({'poll_intervals': intervals})
+            return self.respond(200, {'poll_intervals': intervals})
         if path == '/api/logout':
             SESSIONS.pop(self.token(), None)
             return self.respond(200, {}, headers={'Set-Cookie': 'labloom=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict'})

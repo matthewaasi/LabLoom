@@ -1,0 +1,57 @@
+"""Validate polling preferences, persistence, and authenticated access."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import server
+
+
+class Request(server.Handler):
+    def __init__(self, path, authenticated):
+        self.path = path
+        self.is_authenticated = authenticated
+
+    def authenticated(self):
+        return self.is_authenticated
+
+    def respond(self, status, payload, content_type='application/json', headers=None):
+        return status, payload, content_type
+
+
+class SettingsTests(unittest.TestCase):
+    def test_valid_intervals_and_reset(self):
+        self.assertEqual(server.clean_poll_intervals({'slskd': 6, 'unifi': 4}), {'slskd': 6})
+        for invalid in (None, {'plex': True}, {'plex': 1}, {'plex': 3601}, {'plex': 2.5}, {'unknown': 20}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                server.clean_poll_intervals(invalid)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'DATA', Path(directory)), patch.object(
+            server, 'STATE', {'passwordless': True, 'services': [{'id': 'preserve'}]},
+        ):
+            request = Request('/api/settings', True)
+            self.assertEqual(request.do_GET()[1]['defaults']['slskd'], 20)
+            request.post('/api/settings', {'poll_intervals': {'slskd': 6}})
+            disk = json.loads((Path(directory) / 'dashboard.json').read_text())
+            self.assertEqual(disk['poll_intervals'], {'slskd': 6})
+            self.assertEqual(disk['services'], [{'id': 'preserve'}])
+            request.post('/api/settings', {'poll_intervals': {}})
+            self.assertEqual(request.do_GET()[1]['poll_intervals'], {})
+
+    def test_scheduler_uses_override_and_skips_plain_links(self):
+        services = [{'id': 'slow', 'kind': 'slskd'}, {'id': 'fast', 'kind': 'unifi'}, {'id': 'link', 'kind': 'link'}]
+        cache = {key: {'checked': 100} for key in ('slow', 'fast')}
+        with patch.object(server, 'STATE', {'services': services, 'poll_intervals': {'slskd': 30, 'unifi': 5}}), patch.object(
+            server, 'CACHE', cache,
+        ), patch.object(server.time, 'time', return_value=106), patch.object(server.WORKERS, 'submit') as submit:
+            server.schedule()
+            submit.assert_called_once_with(server.collect, services[1])
+            self.assertEqual(cache['link']['status'], 'link')
+
+    def test_settings_require_access_and_favicon_is_public(self):
+        request = Request('/api/settings', False)
+        self.assertEqual(request.do_GET()[0], 401)
+        self.assertEqual(request.post('/api/settings', {'poll_intervals': {}})[0], 401)
+        favicon = Request('/favicon.png', False)
+        self.assertEqual(favicon.do_GET(), (200, server.LOGO.read_bytes(), 'image/png'))

@@ -22,10 +22,14 @@ SPEC = {
               'queued_uploads:Queued uploads|down_rate:Download rate|up_rate:Upload rate|failed:Failed transfers|'
               'shared:Shared files|scan:Share scan|transfers:Active transfers'),
     'qbittorrent': ('*down_rate:Download rate|*up_rate:Upload rate|*down:Active downloads|*seeding:Seeding|'
-                    'stalled:Stalled torrents|errors:Errored torrents|paused:Paused torrents|space:Download volume free|'
+                    'rates:Download / upload rates|stalled:Stalled torrents|errors:Errored torrents|paused:Paused torrents|space:Download volume free|'
                     'received:Downloaded this session|sent:Uploaded this session|torrents:Active torrents'),
     'deluge': ('*connection:Daemon connection|*down_rate:Download rate|*up_rate:Upload rate|*down:Downloading|*seeding:Seeding|'
-               'queued:Queued torrents|paused:Paused torrents|errors:Errored torrents|space:Download folder free|peers:Connected peers|torrents:Active torrents'),
+               'rates:Download / upload rates|queued:Queued torrents|paused:Paused torrents|errors:Errored torrents|'
+               'space:Download folder free|peers:Connected peers|torrents:Active torrents'),
+    'sabnzbd': ('*status:Queue status|*queued:Queued downloads|*down_rate:Download rate|*remaining:Queue remaining|'
+                'eta:Queue time left|warnings:Warnings|temporary_space:Temporary folder free|complete_space:Completed folder free|'
+                'failed:Failed jobs|postprocessing:Post-processing jobs|today:Downloaded today|queue:Queue details|history:Recent history'),
     'jellyfin': ('*playing:Playing|*paused:Paused|*transcodes:Transcodes|now:Now playing|libraries:Library counts|recent:Recently added'),
     'plex': ('*playing:Playing|*paused:Paused|*transcodes:Transcodes|now:Now playing|local:Local streams|remote:Remote streams|'
              'libraries:Library counts|recent:Recently added'),
@@ -47,7 +51,8 @@ METRICS = {
     for kind, spec in SPEC.items()
 }
 OPTIONS = {
-    'qbittorrent': [('category', 'Torrent category')],
+    'qbittorrent': [('category', 'Torrent category'), ('rate_unit', 'Transfer rate units')],
+    'deluge': [('rate_unit', 'Transfer rate units')],
     'audiobookshelf': [('library_id', 'Audiobookshelf library')],
     'unifi': [('legacy_site', 'UniFi local site slug (WAN health)'), ('local_username', 'UniFi local username (optional)'),
               ('local_password', 'UniFi local password (optional)')],
@@ -85,6 +90,16 @@ def pct(value, factor=1):
 
 def rate(value):
     return traffic(value) if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
+
+
+def torrent_rates(down, up, units):
+    def display(value):
+        if units == 'MiB/s' and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0:
+            return f'{value / 1024**2:,.2f} MiB/s'
+        return rate(value)
+    down, up = display(down), display(up)
+    combined = details(f'↓ {down}' if down else '↓ Unavailable', f'↑ {up}' if up else '↑ Unavailable') if down or up else None
+    return {'down_rate': down, 'up_rate': up, 'rates': combined}
 
 
 def details(*parts):
@@ -254,10 +269,12 @@ def qbittorrent(config, r):
             raise ValueError('qBittorrent login failed.')
 
     category = config.get('category', '')
+    units = config.get('rate_unit')
+    rate_fields = ('down_rate', 'up_rate', 'rates')
     def summary(data):
-        return {'down_rate': rate(data.get('dl_info_speed')), 'up_rate': rate(data.get('up_info_speed')),
-                'received': size(data.get('dl_info_data')), 'sent': size(data.get('up_info_data'))}
-    r.source(('down_rate', 'up_rate', 'received', 'sent'), lambda: r.get(base + '/transfer/info'), summary, probe=True)
+        return torrent_rates(data.get('dl_info_speed'), data.get('up_info_speed'), units) | {
+            'received': size(data.get('dl_info_data')), 'sent': size(data.get('up_info_data'))}
+    r.source((*rate_fields, 'received', 'sent'), lambda: r.get(base + '/transfer/info'), summary, probe=True)
     r.source(('space',), lambda: r.get(query(base + '/sync/maindata', rid=0)),
              lambda data: {'space': size(data['server_state'].get('free_space_on_disk'))})
 
@@ -273,17 +290,18 @@ def qbittorrent(config, r):
                   'torrents': [details(item.get('name'), pct(item.get('progress'), 100),
                                        duration(eta) if (eta := item.get('eta')) is not None and eta < 8640000 else None)
                                for item in active[:5]]}
-        if category:
-            for label, key in [('down_rate', 'dlspeed'), ('up_rate', 'upspeed')]:
-                if label in r.ids:
-                    values = [item.get(key) for item in items]
-                    result[label] = rate(sum(values)) if all(isinstance(value, (int, float)) for value in values) else None
+        if category and not r.ids.isdisjoint(rate_fields):
+            totals = []
+            for key in ('dlspeed', 'upspeed'):
+                values = [item.get(key) for item in items]
+                totals.append(sum(values) if all(isinstance(value, (int, float)) for value in values) else None)
+            result.update(torrent_rates(*totals, units))
         return result
     keys = ['down', 'seeding', 'stalled', 'errors', 'paused', 'torrents']
     if category:
-        keys.extend(('down_rate', 'up_rate'))
-        r.values.pop('down_rate', None)
-        r.values.pop('up_rate', None)
+        keys.extend(rate_fields)
+        for field in rate_fields:
+            r.values.pop(field, None)
     r.source(keys, lambda: r.get(query(base + '/torrents/info', category=category)), torrents)
 
 
@@ -306,14 +324,59 @@ def deluge(config, r):
         items = list(data['torrents'].values())
         stats = data.get('stats') or {}
         states = [item.get('state') for item in items]
-        return {'connection': 'Connected', 'down_rate': rate(stats.get('download_rate')),
-                'up_rate': rate(stats.get('upload_rate')), 'space': size(stats.get('free_space')),
+        return torrent_rates(stats.get('download_rate'), stats.get('upload_rate'), config.get('rate_unit')) | {
+                'connection': 'Connected', 'space': size(stats.get('free_space')),
                 'peers': stats.get('num_connections'), 'down': states.count('Downloading'), 'seeding': states.count('Seeding'),
                 'queued': states.count('Queued'), 'paused': states.count('Paused'), 'errors': states.count('Error'),
                 'torrents': [details(item.get('name'), pct(item.get('progress')), duration(item.get('eta')))
                              for item in items if item.get('state') in ('Downloading', 'Seeding')][:5]}
     keys = ['state', 'name', 'progress', 'eta'] if 'torrents' in r.ids else ['state']
     r.source(r.ids, lambda: rpc('web.update_ui', [keys, {}]), results, probe=True)
+
+
+def sabnzbd(config, r):
+    r.headers = {}
+
+    def get(mode, **params):
+        data = r.get(query('/api', mode=mode, output='json', apikey=config['key'], **params))
+        if data.get('error') or mode not in data:
+            raise ValueError('SABnzbd did not return monitoring data. Verify the API key in Config → General.')
+        return data[mode]
+
+    def number(value):
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if math.isfinite(parsed) and parsed >= 0 else None
+
+    def count(value):
+        parsed = number(value)
+        return int(parsed) if parsed is not None else None
+
+    def free(queue, disk):
+        amount = number(queue.get(disk))
+        return size(amount * 1024**3) if amount is not None else queue.get(disk + '_norm')
+
+    def queue_status(queue):
+        speed = number(queue.get('kbpersec'))
+        return {'status': 'Paused' if queue.get('paused') is True else queue.get('status'),
+                'queued': count(queue.get('noofslots_total', queue.get('noofslots'))),
+                'down_rate': rate(speed * 1024) if speed is not None else None,
+                'remaining': queue.get('sizeleft'), 'eta': queue.get('timeleft'),
+                'warnings': count(queue.get('have_warnings')),
+                'temporary_space': free(queue, 'diskspace1'), 'complete_space': free(queue, 'diskspace2'),
+                'queue': [details(item.get('filename'), item.get('status'), pct(number(item.get('percentage'))), item.get('timeleft'))
+                          for item in queue.get('slots', [])][:5] if 'slots' in queue else None}
+
+    r.source(('status', 'queued', 'down_rate', 'remaining', 'eta', 'warnings', 'temporary_space', 'complete_space', 'queue'),
+             lambda: get('queue', limit=5 if 'queue' in r.ids else 1), queue_status, probe=True)
+    r.source(('failed',), lambda: get('history', failed_only=1, limit=1),
+             lambda data: {'failed': count(data.get('noofslots'))})
+    r.source(('postprocessing', 'today', 'history'), lambda: get('history', limit=5 if 'history' in r.ids else 1),
+             lambda data: {'postprocessing': count(data.get('ppslots')), 'today': data.get('day_size'),
+                           'history': [details(item.get('name'), item.get('status'), item.get('fail_message'))
+                                       for item in data.get('slots', [])][:5] if 'slots' in data else None})
 
 
 def jellyfin(config, r):
@@ -607,7 +670,7 @@ def unraid_host():
     return values
 
 
-READERS = {'radarr': arr, 'sonarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge,
+READERS = {'radarr': arr, 'sonarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
            'jellyfin': jellyfin, 'plex': plex, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi}
 
 
