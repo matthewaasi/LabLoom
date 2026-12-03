@@ -19,7 +19,8 @@ SPEC = {
     'sonarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored episodes|'
                'upcoming:Episodes airing (7 days)|series:Monitored series|space:Free space by root folder|queue:Queue details'),
     'slskd': ('*connection:Soulseek connection|*down:Active downloads|*up:Active uploads|*queued:Queued downloads|'
-              'down_rate:Download rate|up_rate:Upload rate|failed:Failed transfers|shared:Shared files|scan:Share scan|transfers:Active transfers'),
+              'queued_uploads:Queued uploads|down_rate:Download rate|up_rate:Upload rate|failed:Failed transfers|'
+              'shared:Shared files|scan:Share scan|transfers:Active transfers'),
     'qbittorrent': ('*down_rate:Download rate|*up_rate:Upload rate|*down:Active downloads|*seeding:Seeding|'
                     'stalled:Stalled torrents|errors:Errored torrents|paused:Paused torrents|space:Download volume free|'
                     'received:Downloaded this session|sent:Uploaded this session|torrents:Active torrents'),
@@ -227,12 +228,12 @@ def slskd(config, r):
                                        pct(item.get('percentComplete'))) for item in active[:5]])
         key = 'down' if direction == 'Download' else 'up'
         values = {key: len(active), key + '_rate': rate(sum(speeds)) if all(isinstance(value, (int, float)) for value in speeds) else None}
-        if direction == 'Download':
-            values['queued'] = sum(in_state(item, 'queued') for item in items)
+        queue_key = 'queued' if direction == 'Download' else 'queued_uploads'
+        values[queue_key] = sum(in_state(item, 'queued') for item in items)
         return values
     r.source(('down', 'queued', 'failed', 'down_rate', 'transfers'), lambda: r.get(root + '/transfers/downloads'),
              lambda users: summarize(users, 'Download'))
-    r.source(('up', 'failed', 'up_rate', 'transfers'), lambda: r.get(root + '/transfers/uploads'),
+    r.source(('up', 'queued_uploads', 'failed', 'up_rate', 'transfers'), lambda: r.get(root + '/transfers/uploads'),
              lambda users: summarize(users, 'Upload'))
     if len(results) == 2:
         r.values['failed'] = sum(count for count, _ in results.values())

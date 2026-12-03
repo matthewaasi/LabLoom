@@ -49,6 +49,19 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(metrics['Active downloads'], 1)
         self.assertIsNone(metrics['Active uploads'])
 
+    def test_slskd_queued_uploads_polls_only_uploads(self):
+        responses = {'/api/v0/application': {'server': {'isConnected': True}},
+                     '/api/v0/transfers/uploads': [{'directories': [{'files': [
+                         {'state': 'Queued, Locally'}, {'state': 'Queued, Remotely'},
+                         {'state': 'InProgress'}, {'state': 'Completed, Succeeded'},
+                     ]}]}]}
+        metrics, _ = collect('slskd', responses, metrics=['queued_uploads'])
+        self.assertEqual(metrics, {'Queued uploads': 2})
+
+        responses['/api/v0/transfers/uploads'] = ValueError('Access denied')
+        metrics, _ = collect('slskd', responses, metrics=['queued_uploads'])
+        self.assertEqual(metrics, {'Queued uploads': None})
+
     def test_torrent_clients(self):
         qbit, _ = collect('qbittorrent', {
             '/api/v2/transfer/info': {'dl_info_speed': 123, 'up_info_speed': 456},
