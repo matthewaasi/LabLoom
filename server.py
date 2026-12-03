@@ -51,9 +51,11 @@ def clean(data, old=None):
     url = str(data.get('url', '')).strip().rstrip('/')
     parsed = urlsplit(url)
     schemes = ('tcp',) if kind == 'apcups' else ('http', 'https')
-    if parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if kind == 'unraid':
+        url = ''
+    elif parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('Enter a base URL using ' + ' or '.join(schemes) + ' without embedded credentials.')
-    if parsed.port is not None and parsed.port < 1:
+    elif parsed.port is not None and parsed.port < 1:
         raise ValueError('Enter a valid port.')
     record = {
         'id': old['id'] if old else secrets.token_hex(12),
@@ -122,7 +124,7 @@ def schedule():
                 CACHE[record['id']] = {'status': 'link'}
                 continue
             cached = CACHE.get(record['id'], {})
-            interval = 4 if record['kind'] == 'unifi' else 20
+            interval = {'unraid': 1, 'unifi': 4}.get(record['kind'], 20)
             if cached.get('running') or now - cached.get('checked', 0) < interval:
                 continue
             CACHE[record['id']] = cached | {'running': True}

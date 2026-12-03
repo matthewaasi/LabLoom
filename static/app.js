@@ -115,11 +115,11 @@ function card(service) {
     icon.src = '/icons/' + service.kind + (service.kind === 'jellyfin' ? '.svg' : '.png');
     top.append(icon);
   } else {
-    const badge = element('span', '↗', 'badge');
+    const badge = element('span', service.kind === 'unraid' ? '▦' : '↗', 'badge');
     badge.setAttribute('aria-hidden', 'true');
     top.append(badge);
   }
-  const title = element(service.url.startsWith('tcp:') ? 'span' : 'a', service.name, 'card-name');
+  const title = element(/^https?:/.test(service.url) ? 'a' : 'span', service.name, 'card-name');
   if (title.tagName === 'A') {
     title.href = service.url;
     title.target = '_blank';
@@ -204,6 +204,12 @@ function fields() {
   form.elements.group.placeholder = group;
   const suggestion = suggestedAddress(kind);
   const address = form.elements.url;
+  const localHost = kind === 'unraid';
+  address.required = !localHost;
+  address.disabled = localHost;
+  $('#address-field').hidden = localHost;
+  $('#tls-field').hidden = localHost;
+  $('#host-help').hidden = !localHost;
   if (!editing && (!address.value.trim() || address.value === previousSuggestion)) address.value = suggestion;
   address.placeholder = suggestion || 'https://example.com';
   previousSuggestion = suggestion;

@@ -3,6 +3,9 @@ from datetime import datetime, timedelta, timezone
 import http.client
 import json
 import math
+import os
+from pathlib import Path
+from time import time
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree
 
@@ -33,6 +36,8 @@ SPEC = {
               'latency:WAN latency|loss:WAN packet loss|failover:WAN failover state'),
     'apcups': ('*power:Power|*battery:Battery|*runtime:Estimated runtime|*load:Load|voltage:Input voltage|'
                'on_battery:Time on battery|last_transfer:Last transfer reason|transfers:Transfers since daemon start|self_test:Last self-test'),
+    'unraid': ('*cpu:CPU usage|*ram:RAM used|*ram_available:RAM available|*video:Intel iGPU Video|*render:Intel iGPU Render/3D|'
+               'ram_total:RAM total|copy:Intel iGPU Copy|enhance:Intel iGPU Video Enhance|system_age:CPU / RAM sample age|gpu_age:iGPU sample age'),
     'link': 'check:HTTP status|latency:HTTP response time|checked:Last HTTP check',
 }
 METRICS = {
@@ -556,6 +561,51 @@ def ups(config):
     }
 
 
+def unraid_host():
+    directory = Path(os.getenv('LABLOOM_HOST_STATS', '/host-stats'))
+    values = {}
+
+    def fresh_sample(name):
+        try:
+            with (directory / name).open() as stream:
+                age = max(0, int(time() - os.fstat(stream.fileno()).st_mtime))
+                if age <= 10:
+                    return stream.read(4096).split(), age
+        except OSError:
+            pass
+        return [], None
+
+    system, system_age = fresh_sample('system')
+    try:
+        total_ticks, idle_ticks, total_memory, available_memory = map(int, system)
+        if total_ticks > 0 and 0 <= idle_ticks <= total_ticks:
+            values['cpu'] = pct(1 - idle_ticks / total_ticks, 100)
+        if total_memory > 0 and 0 <= available_memory <= total_memory:
+            used = total_memory - available_memory
+            values.update(ram=details(size(used * 1024), pct(used / total_memory, 100)),
+                          ram_available=size(available_memory * 1024), ram_total=size(total_memory * 1024))
+        values['system_age'] = f'{system_age}s old'
+    except ValueError:
+        pass
+
+    gpu, gpu_age = fresh_sample('gpu')
+    gpu_values = {}
+    for field in gpu:
+        engine, _, raw_value = field.partition('=')
+        if engine in ('video', 'render', 'copy', 'enhance'):
+            try:
+                number = float(raw_value)
+                if 0 <= number <= 100:
+                    gpu_values[engine] = pct(number)
+            except ValueError:
+                continue
+    if gpu_values:
+        values.update(gpu_values, gpu_age=f'{gpu_age}s old')
+    if not values:
+        raise ValueError('Waiting for fresh Unraid host stats. Start the host collector and verify the /host-stats mount.')
+    return values
+
+
 READERS = {'radarr': arr, 'sonarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge,
            'jellyfin': jellyfin, 'plex': plex, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi}
 
@@ -568,6 +618,8 @@ def collect_metrics(config):
         values = website(config, ids)
     elif kind == 'apcups':
         values = ups(config)
+    elif kind == 'unraid':
+        values = unraid_host()
     else:
         reader = Reader(config)
         READERS[kind](config, reader)

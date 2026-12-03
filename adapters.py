@@ -19,6 +19,7 @@ CATALOG = {
     'immich': ('Immich', 'Media', ['key']),
     'unifi': ('UniFi WAN', 'Infrastructure', ['key', 'site_id', 'device_id']),
     'apcups': ('APC UPS', 'Infrastructure', []),
+    'unraid': ('Unraid Host', 'Infrastructure', []),
     'link': ('Website link', 'Links', []),
 }
 

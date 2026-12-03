@@ -22,6 +22,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Immich | API key with permissions for the selected metrics | Counts, storage, jobs and usage |
 | UniFi | Local Network API key; optional local view-only account for WAN health | Devices, gateway health, connected clients and available WAN telemetry |
 | APC UPS | Reachable apcupsd NIS, e.g. `tcp://192.168.1.10:3551` | Power, charge, estimated runtime, load, voltage and event details |
+| Unraid Host | Read-only host collector mount | Host CPU, RAM, and Intel iGPU engine usage |
 | Website link | HTTP(S) URL | Clickable link and optional HTTP status, latency and timestamp |
 
 Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that the service does not supply show **Unavailable**. Use **Test connection** to see how many selections returned data. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
@@ -33,6 +34,21 @@ On your UDM Pro Max, use a local Network Integration key from **UniFi Network �
 ### APC Smart-UPS
 
 Connect the UPS over USB to a machine running apcupsd, then point LabLoom at that machine's NIS endpoint. The SmartConnect Ethernet port serves APC's cloud platform. Local network monitoring through a separate management card would require its own adapter. This integration has not yet been verified with the user's physical UPS.
+
+### Unraid host CPU, RAM, and Intel iGPU
+
+1. Save [`scripts/unraid-host-stats.sh`](scripts/unraid-host-stats.sh) on Unraid, for example at `/boot/config/labloom-host-stats.sh`. The script uses Bash, standard Linux utilities, and the host's existing `intel_gpu_top` command for optional GPU readings.
+2. Start it from the Unraid terminal:
+
+   ```bash
+   nohup bash /boot/config/labloom-host-stats.sh > /var/log/labloom-host.log 2>&1 </dev/null &
+   ```
+
+   To restore collection after reboot, run the same command from your Unraid startup script or a User Scripts startup job.
+3. In **Docker → LabLoom → Edit**, add a **Path** with host path `/run/labloom-host`, container path `/host-stats`, and **Read Only** mode. Apply the change.
+4. In LabLoom, add **Unraid Host** and use **Test connection**. The card uses the local mount and requires no address or credential.
+
+CPU usage is based on host CPU counter deltas. RAM used is total less available RAM. The Intel collector reports Video and Render/3D utilization, with optional Copy and Video Enhance where the driver provides them. If multiple engines in a class are reported individually, the card shows the busiest one. The collector writes samples about every two seconds and LabLoom expires samples after ten seconds. CPU and RAM remain available without GPU telemetry. If Intel GPU selection needs to be explicit, set `LABLOOM_INTEL_DEVICE=drm:/dev/dri/card0`, substituting the device shown by `intel_gpu_top -L`.
 
 ## Local development
 
