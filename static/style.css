@@ -14,3 +14,26 @@ dialog{max-height:90vh;width:min(510px,calc(100% - 2rem));border:1px solid var(-
   color: var(--muted);
   font-size: .875rem;
 }
+#metric-picker {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: .8rem 0;
+  padding: .35rem .8rem .65rem;
+}
+#metric-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 0 .75rem;
+}
+#metric-fields label {
+  margin: .25rem 0;
+}
+dl .metric-rows {
+  flex-basis: 100%;
+}
+.metric-rows ul {
+  padding-left: 1rem;
+  margin: .2rem 0 0;
+  font-size: .875rem;
+  font-weight: 400;
+}

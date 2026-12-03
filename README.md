@@ -12,21 +12,23 @@ Use service addresses reachable **from the container**. A bare Docker container 
 
 | Integration | Connection | Card |
 | --- | --- | --- |
-| Radarr, Sonarr | API key | Queue and health notice counts |
-| slskd | Read-only API key | Connection status and reported transfer file counts |
-| qBittorrent | WebUI credentials | Upload/download rate and connection |
-| Deluge | WebUI password, with a connected daemon | Downloads, seeds, torrents |
-| Jellyfin | API key | Playing sessions and connected sessions |
-| Plex | Plex server token | Active streams |
-| Audiobookshelf | API token | Visible library count |
-| Immich | Key with server statistics access | Photos, videos, storage |
-| UniFi | Local Network integration API key | Gateway uplink rates when reported |
-| APC UPS | Reachable apcupsd NIS, e.g. `tcp://192.168.1.10:3551` | Power state, battery, load, runtime |
-| Website link | HTTP(S) URL | Clickable link |
+| Radarr, Sonarr | API key | Queue, import warnings, health, missing media, calendar and free space |
+| slskd | Read-only API key | Connection, active or queued transfers, average transfer rates and share stats |
+| qBittorrent | WebUI credentials | Transfer rates, states, session totals, disk space and optional category filter |
+| Deluge | WebUI password | Daemon connection, rates, torrent states, peers and disk space |
+| Jellyfin | API key | Playing, paused, transcodes, libraries, recently added and session details |
+| Plex | Plex server token | Playing, paused, transcodes, local/remote streams, libraries and session details |
+| Audiobookshelf | API token | Library item count, hours, storage, authors, recent titles and listening stats |
+| Immich | API key with permissions for the selected metrics | Counts, storage, jobs and usage |
+| UniFi | Local Network API key; optional local view-only account for WAN health | Devices, gateway health, connected clients and available WAN telemetry |
+| APC UPS | Reachable apcupsd NIS, e.g. `tcp://192.168.1.10:3551` | Power, charge, estimated runtime, load, voltage and event details |
+| Website link | HTTP(S) URL | Clickable link and optional HTTP status, latency and timestamp |
+
+Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that the service does not supply show **Unavailable**. Use **Test connection** to see how many selections returned data. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
 
 ### UniFi WAN
 
-On your UDM Pro Max, use a local Network Integration key from **UniFi Network → Integrations**. Use the console's base URL. When one site and one gateway are found, the adapter selects them; otherwise enter the site and device IDs shown by the local Integration API. LabLoom reads the latest device statistics about every four seconds while the dashboard is open. Actual freshness is determined by the gateway and its reported heartbeat is shown when present. Compare the displayed rates against the Network console while a WAN transfer is active. The exact response from UDM Pro Max on Network 11.0.104 has not yet been verified on hardware.
+On your UDM Pro Max, use a local Network Integration key from **UniFi Network → Integrations**. Use the console's base URL. When one site and one gateway are found, the adapter selects them; otherwise enter the site and device IDs shown by the local Integration API. LabLoom checks gateway statistics and available WAN health about every four seconds while the dashboard is open. For classic WAN health, enter the local site slug (default `default`) and, if needed, a local view-only Network username and password. WAN rates require WAN-specific fields. Gateway sample age is based on the reported device heartbeat. Compare actual values against the Network console on your gateway. UDM Pro Max on Network 11.0.104 still needs hardware verification.
 
 ### APC Smart-UPS
 
@@ -34,7 +36,7 @@ Connect the UPS over USB to a machine running apcupsd, then point LabLoom at tha
 
 ## Local development
 
-Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Use the app's **Test connection** button to confirm an integration against your installed version.
+Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Run `python3 -m unittest discover -s tests` for the mocked API checks. Use the app's **Test connection** button to confirm an integration against your installed version.
 
 ## Dashboard sections and defaults
 

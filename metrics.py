@@ -1,0 +1,578 @@
+"""Selectable, read-only dashboard metrics with independent data sources."""
+from datetime import datetime, timedelta, timezone
+import http.client
+import json
+import math
+from urllib.parse import quote, urlencode
+from xml.etree import ElementTree
+
+from adapters import Client, apcups, traffic
+
+
+# Stable identifiers are persisted. A leading asterisk marks a default.
+SPEC = {
+    'radarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Monitored movies missing|'
+               'owned:Movies with files|upcoming:Upcoming releases (7 days)|space:Free space by root folder|queue:Queue details'),
+    'sonarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored episodes|'
+               'upcoming:Episodes airing (7 days)|series:Monitored series|space:Free space by root folder|queue:Queue details'),
+    'slskd': ('*connection:Soulseek connection|*down:Active downloads|*up:Active uploads|*queued:Queued downloads|'
+              'down_rate:Download rate|up_rate:Upload rate|failed:Failed transfers|shared:Shared files|scan:Share scan|transfers:Active transfers'),
+    'qbittorrent': ('*down_rate:Download rate|*up_rate:Upload rate|*down:Active downloads|*seeding:Seeding|'
+                    'stalled:Stalled torrents|errors:Errored torrents|paused:Paused torrents|space:Download volume free|'
+                    'received:Downloaded this session|sent:Uploaded this session|torrents:Active torrents'),
+    'deluge': ('*connection:Daemon connection|*down_rate:Download rate|*up_rate:Upload rate|*down:Downloading|*seeding:Seeding|'
+               'queued:Queued torrents|paused:Paused torrents|errors:Errored torrents|space:Download folder free|peers:Connected peers|torrents:Active torrents'),
+    'jellyfin': ('*playing:Playing|*paused:Paused|*transcodes:Transcodes|now:Now playing|libraries:Library counts|recent:Recently added'),
+    'plex': ('*playing:Playing|*paused:Paused|*transcodes:Transcodes|now:Now playing|local:Local streams|remote:Remote streams|'
+             'libraries:Library counts|recent:Recently added'),
+    'audiobookshelf': ('*items:Library items|*duration:Audio hours|*storage:Library storage|libraries:Libraries|authors:Authors|'
+                       'recent:Recently added|progress:Continue Listening|today:Listening today|all_time:Listening all time'),
+    'immich': ('*photos:Photos|*videos:Videos|*free:Disk free|*failed:Failed jobs|storage:Media storage|jobs:Jobs by type|users:Usage by user'),
+    'unifi': ('*down_rate:WAN download|*up_rate:WAN upload|*sample:Gateway sample|*offline:Offline devices|'
+              'clients:Connected clients|uptime:Gateway uptime|cpu:Gateway CPU|memory:Gateway memory|updates:Device updates|'
+              'latency:WAN latency|loss:WAN packet loss|failover:WAN failover state'),
+    'apcups': ('*power:Power|*battery:Battery|*runtime:Estimated runtime|*load:Load|voltage:Input voltage|'
+               'on_battery:Time on battery|last_transfer:Last transfer reason|transfers:Transfers since daemon start|self_test:Last self-test'),
+    'link': 'check:HTTP status|latency:HTTP response time|checked:Last HTTP check',
+}
+METRICS = {
+    kind: [{'id': ident.lstrip('*'), 'label': label, 'default': ident.startswith('*')}
+           for ident, label in (item.split(':', 1) for item in spec.split('|'))]
+    for kind, spec in SPEC.items()
+}
+OPTIONS = {
+    'qbittorrent': [('category', 'Torrent category')],
+    'audiobookshelf': [('library_id', 'Audiobookshelf library')],
+    'unifi': [('legacy_site', 'UniFi local site slug (WAN health)'), ('local_username', 'UniFi local username (optional)'),
+              ('local_password', 'UniFi local password (optional)')],
+    'jellyfin': [('viewer_details', 'Include viewer and device names')],
+    'plex': [('viewer_details', 'Include viewer and device names')],
+}
+
+
+def selected(config):
+    fields = METRICS[config['kind']]
+    return config.get('metrics', [field['id'] for field in fields if field['default']])
+
+
+def size(value):
+    if value is None or value < 0:
+        return None
+    amount = float(value)
+    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
+        if amount < 1024 or unit == 'TiB':
+            return f'{amount:,.1f} {unit}'
+        amount /= 1024
+
+
+def duration(seconds):
+    if seconds is None or seconds < 0:
+        return None
+    minutes = int(seconds) // 60
+    hours, minutes = divmod(minutes, 60)
+    return f'{hours:,}h {minutes}m' if hours else f'{minutes}m'
+
+
+def pct(value, factor=1):
+    return f'{value * factor:.1f}%' if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
+
+
+def rate(value):
+    return traffic(value) if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
+
+
+def details(*parts):
+    return ' · '.join(str(part) for part in parts if part is not None and part != '')[:500]
+
+
+def query(path, **params):
+    return path + '?' + urlencode(params)
+
+
+def segment(value):
+    return quote(str(value), safe='')
+
+
+class Reader:
+    def __init__(self, config):
+        self.client = Client(config)
+        self.ids = set(selected(config))
+        self.values = {}
+        self.failures = []
+        self.successes = 0
+        key = config.get('key', '')
+        self.headers = {'X-Api-Key': key}
+
+    def get(self, path, **kwargs):
+        if 'headers' not in kwargs:
+            kwargs['headers'] = self.headers
+        return self.client.request(path, **kwargs)
+
+    def source(self, keys, load, summarize, *, probe=False):
+        if not probe and self.ids.isdisjoint(keys):
+            return
+        try:
+            values = summarize(load())
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ElementTree.ParseError,
+                http.client.HTTPException) as error:
+            self.failures.append(error)
+        else:
+            self.successes += 1
+            self.values.update(values)
+
+
+def arr(config, r):
+    is_movie = config['kind'] == 'radarr'
+    base = '/api/v3'
+    r.source(('health',), lambda: r.get(base + '/health'), lambda data: {'health': len(data)}, probe=True)
+
+    def queue_data():
+        if r.ids.isdisjoint(('imports', 'queue')):
+            return r.get(query(base + '/queue', page=1, pageSize=1))
+        output = []
+        page = 1
+        while True:
+            response = r.get(query(base + '/queue', page=page, pageSize=100,
+                                   **({'includeMovie': 'true'} if is_movie else {'includeSeries': 'true', 'includeEpisode': 'true'})))
+            batch = response['records']
+            output.extend(batch)
+            total = response['totalRecords']
+            if len(output) >= total or not batch:
+                return {'totalRecords': total, 'records': output}
+            if page == 20:
+                return {'totalRecords': total, 'records': output, 'truncated': True}
+            page += 1
+
+    def queue_summary(data):
+        entries = data.get('records', [])
+        def warning(item):
+            return str(item.get('trackedDownloadState', '')).lower() in ('importpending', 'importblocked', 'importfailed') and (
+                str(item.get('trackedDownloadStatus', '')).lower() in ('warning', 'error')
+                or str(item.get('trackedDownloadState', '')).lower() in ('importblocked', 'importfailed')
+            )
+        rows = []
+        for item in sorted(entries, key=lambda item: not warning(item))[:5]:
+            total = item.get('size') or 0
+            left = item.get('sizeleft')
+            progress = pct((total - left) / total, 100) if total and left is not None else None
+            reasons = [message for section in item.get('statusMessages', []) for message in section.get('messages', [])]
+            movie = item.get('movie') or {}
+            series = item.get('series') or {}
+            episode = item.get('episode') or {}
+            rows.append(details(movie.get('title') or series.get('title') or item.get('title'),
+                                episode.get('title'), progress, item.get('timeleft'), reasons[0] if reasons else item.get('errorMessage')))
+        return {'queued': data['totalRecords'], 'imports': None if data.get('truncated') else sum(map(warning, entries)),
+                'queue': rows}
+
+    r.source(('queued', 'imports', 'queue'), queue_data, queue_summary)
+    if is_movie:
+        r.source(('missing', 'owned'), lambda: r.get(base + '/movie'), lambda items: {
+            'missing': sum(item.get('monitored') is True and item.get('hasFile') is False for item in items),
+            'owned': sum(item.get('hasFile') is True for item in items)})
+    else:
+        r.source(('missing',), lambda: r.get(query(base + '/wanted/missing', page=1, pageSize=1, monitored='true')),
+                 lambda data: {'missing': data['totalRecords']})
+        r.source(('series',), lambda: r.get(base + '/series'),
+                 lambda items: {'series': sum(item.get('monitored') is True for item in items)})
+    if 'upcoming' in r.ids:
+        first = datetime.now(timezone.utc).date()
+        last = first + timedelta(days=7)
+        r.source(('upcoming',), lambda: r.get(query(base + '/calendar', start=first.isoformat(), end=last.isoformat())),
+                 lambda items: {'upcoming': len(items)})
+    def root_space():
+        roots = r.get(base + '/rootfolder')
+        return roots, r.get(base + '/diskspace') if any(root.get('freeSpace') is None for root in roots) else None
+    def root_summary(data):
+        roots, disks = data
+        rows = []
+        for root in roots:
+            free = root.get('freeSpace')
+            if free is None and disks:
+                path = root['path']
+                matches = [disk for disk in disks if path == disk['path'] or path.startswith(disk['path'].rstrip('/\\') + '/')
+                           or path.startswith(disk['path'].rstrip('/\\') + '\\')]
+                if matches:
+                    free = max(matches, key=lambda disk: len(disk['path'])).get('freeSpace')
+            rows.append(details(root['path'], size(free) or 'Unavailable'))
+        return {'space': rows}
+    r.source(('space',), root_space, root_summary)
+
+
+def slskd(config, r):
+    root = '/api/v0'
+    def application(data):
+        server = data['server']
+        shares = data.get('shares') or data.get('share') or {}
+        connected = server.get('isConnected')
+        scanning = shares.get('isScanning')
+        return {'connection': None if connected is None else 'Connected' if connected else 'Disconnected',
+                'shared': shares.get('fileCount', shares.get('files')),
+                'scan': shares.get('scanState') if scanning is None else 'Scanning' if scanning else 'Idle'}
+    r.source(('connection', 'shared', 'scan'), lambda: r.get(root + '/application'), application, probe=True)
+    results = {}
+    def summarize(users, direction):
+        items = [file for user in users for directory in user.get('directories', []) for file in directory.get('files', [])]
+        def in_state(item, *terms):
+            state = str(item.get('state', '')).lower()
+            return any(word in state for word in terms)
+        active = [item for item in items if in_state(item, 'inprogress', 'transferring')]
+        speeds = [item.get('averageSpeed') for item in active]
+        results[direction] = (sum(in_state(item, 'errored', 'failed', 'rejected', 'timedout') for item in items),
+                              [details(direction, str(item.get('filename', '')).replace('\\', '/').rsplit('/', 1)[-1],
+                                       pct(item.get('percentComplete'))) for item in active[:5]])
+        key = 'down' if direction == 'Download' else 'up'
+        values = {key: len(active), key + '_rate': rate(sum(speeds)) if all(isinstance(value, (int, float)) for value in speeds) else None}
+        if direction == 'Download':
+            values['queued'] = sum(in_state(item, 'queued') for item in items)
+        return values
+    r.source(('down', 'queued', 'failed', 'down_rate', 'transfers'), lambda: r.get(root + '/transfers/downloads'),
+             lambda users: summarize(users, 'Download'))
+    r.source(('up', 'failed', 'up_rate', 'transfers'), lambda: r.get(root + '/transfers/uploads'),
+             lambda users: summarize(users, 'Upload'))
+    if len(results) == 2:
+        r.values['failed'] = sum(count for count, _ in results.values())
+    if results:
+        r.values['transfers'] = [row for _, rows in results.values() for row in rows][:5]
+
+
+def qbittorrent(config, r):
+    base = '/api/v2'
+    url = r.client.url
+    headers = {'Referer': f'{url.scheme}://{url.netloc}/'}
+    r.headers = headers
+    if config.get('username') or config.get('password'):
+        body = urlencode({'username': config.get('username', ''), 'password': config.get('password', '')})
+        result = r.get(base + '/auth/login', method='POST', body=body, raw=True,
+                       headers=headers | {'Content-Type': 'application/x-www-form-urlencoded'})
+        if result.strip() != b'Ok.':
+            raise ValueError('qBittorrent login failed.')
+
+    category = config.get('category', '')
+    def summary(data):
+        return {'down_rate': rate(data.get('dl_info_speed')), 'up_rate': rate(data.get('up_info_speed')),
+                'received': size(data.get('dl_info_data')), 'sent': size(data.get('up_info_data'))}
+    r.source(('down_rate', 'up_rate', 'received', 'sent'), lambda: r.get(base + '/transfer/info'), summary, probe=True)
+    r.source(('space',), lambda: r.get(query(base + '/sync/maindata', rid=0)),
+             lambda data: {'space': size(data['server_state'].get('free_space_on_disk'))})
+
+    def torrents(items):
+        def count(*states):
+            return sum(item.get('state') in states for item in items)
+        active = [item for item in items if item.get('state') in ('downloading', 'forcedDL', 'metaDL', 'forcedMetaDL',
+                                                                 'uploading', 'forcedUP')]
+        result = {'down': count('downloading', 'forcedDL', 'metaDL', 'forcedMetaDL'),
+                  'seeding': count('uploading', 'forcedUP', 'stalledUP'),
+                  'stalled': count('stalledDL', 'stalledUP'), 'errors': count('error', 'missingFiles'),
+                  'paused': count('pausedDL', 'pausedUP', 'stoppedDL', 'stoppedUP'),
+                  'torrents': [details(item.get('name'), pct(item.get('progress'), 100),
+                                       duration(eta) if (eta := item.get('eta')) is not None and eta < 8640000 else None)
+                               for item in active[:5]]}
+        if category:
+            for label, key in [('down_rate', 'dlspeed'), ('up_rate', 'upspeed')]:
+                if label in r.ids:
+                    values = [item.get(key) for item in items]
+                    result[label] = rate(sum(values)) if all(isinstance(value, (int, float)) for value in values) else None
+        return result
+    keys = ['down', 'seeding', 'stalled', 'errors', 'paused', 'torrents']
+    if category:
+        keys.extend(('down_rate', 'up_rate'))
+        r.values.pop('down_rate', None)
+        r.values.pop('up_rate', None)
+    r.source(keys, lambda: r.get(query(base + '/torrents/info', category=category)), torrents)
+
+
+def deluge(config, r):
+    r.headers = {'Content-Type': 'application/json'}
+
+    def rpc(method, params):
+        response = r.get('/json', method='POST', body=json.dumps({'id': 1, 'method': method, 'params': params}))
+        if response.get('error'):
+            raise ValueError('Deluge returned an RPC error.')
+        return response['result']
+
+    if not rpc('auth.login', [config.get('password', '')]):
+        raise ValueError('Deluge WebUI login failed.')
+
+    def results(data):
+        connected = data['connected']
+        if not connected:
+            return {'connection': 'Disconnected'}
+        items = list(data['torrents'].values())
+        stats = data.get('stats') or {}
+        states = [item.get('state') for item in items]
+        return {'connection': 'Connected', 'down_rate': rate(stats.get('download_rate')),
+                'up_rate': rate(stats.get('upload_rate')), 'space': size(stats.get('free_space')),
+                'peers': stats.get('num_connections'), 'down': states.count('Downloading'), 'seeding': states.count('Seeding'),
+                'queued': states.count('Queued'), 'paused': states.count('Paused'), 'errors': states.count('Error'),
+                'torrents': [details(item.get('name'), pct(item.get('progress')), duration(item.get('eta')))
+                             for item in items if item.get('state') in ('Downloading', 'Seeding')][:5]}
+    keys = ['state', 'name', 'progress', 'eta'] if 'torrents' in r.ids else ['state']
+    r.source(r.ids, lambda: rpc('web.update_ui', [keys, {}]), results, probe=True)
+
+
+def jellyfin(config, r):
+    r.headers = {'X-Emby-Token': config['key']}
+
+    def sessions(data):
+        active = [item for item in data if item.get('NowPlayingItem')]
+        def row(session):
+            item = session['NowPlayingItem']
+            state = session.get('PlayState') or {}
+            runtime, position = item.get('RunTimeTicks'), state.get('PositionTicks')
+            title = details(item.get('SeriesName'), item.get('Name'))
+            return details(title, pct(position / runtime, 100) if runtime and position is not None else None,
+                           state.get('PlayMethod'), 'Paused' if state.get('IsPaused') else None,
+                           session.get('UserName') if config.get('viewer_details') else None,
+                           session.get('DeviceName') if config.get('viewer_details') else None)
+        paused = sum(bool((item.get('PlayState') or {}).get('IsPaused')) for item in active)
+        return {'playing': len(active) - paused, 'paused': paused,
+                'transcodes': sum(bool(item.get('TranscodingInfo')) and not (item.get('PlayState') or {}).get('IsPaused') for item in active),
+                'now': [row(item) for item in active[:5]]}
+    r.source(('playing', 'paused', 'transcodes', 'now'), lambda: r.get('/Sessions'), sessions, probe=True)
+    r.source(('libraries',), lambda: r.get('/Items/Counts'),
+             lambda data: {'libraries': [details(label, data[key]) for key, label in
+                                         [('MovieCount', 'Movies'), ('SeriesCount', 'Series'), ('EpisodeCount', 'Episodes'),
+                                          ('SongCount', 'Songs'), ('AlbumCount', 'Albums')] if key in data]})
+    r.source(('recent',), lambda: r.get(query('/Items', Recursive='true', IncludeItemTypes='Movie,Episode',
+                                              SortBy='DateCreated', SortOrder='Descending', Limit=5)),
+             lambda data: {'recent': [details(item.get('SeriesName'), item.get('Name')) for item in data['Items']]})
+
+
+def plex(config, r):
+    r.headers = {'X-Plex-Token': config['key'], 'Accept': 'application/xml'}
+
+    def get(path):
+        return ElementTree.fromstring(r.get(path, raw=True))
+
+    def sessions(root):
+        items = [(item, item.find('Player'), item.find('Session'), item.find('TranscodeSession')) for item in root]
+        active = [(item, player, session, transcode) for item, player, session, transcode in items
+                  if player is not None and player.get('state') == 'playing']
+        def row(item, player, session, transcode):
+            decision = 'Direct Play'
+            if transcode is not None:
+                decisions = [transcode.get('videoDecision'), transcode.get('audioDecision')]
+                decision = 'Transcode' if 'transcode' in decisions else 'Direct Stream' if 'copy' in decisions else None
+            time = item.get('viewOffset')
+            length = item.get('duration')
+            user = item.find('User')
+            return details(item.get('grandparentTitle'), item.get('title'),
+                           pct(int(time) / int(length), 100) if time and length and int(length) > 0 else None,
+                           decision, player.get('state') if player is not None else None,
+                           user.get('title') if config.get('viewer_details') and user is not None else None,
+                           player.get('title') if config.get('viewer_details') and player is not None else None)
+        return {'playing': len(active), 'paused': sum(player is not None and player.get('state') == 'paused' for _, player, _, _ in items),
+                'transcodes': sum(transcode is not None and 'transcode' in (transcode.get('videoDecision'), transcode.get('audioDecision'))
+                                  for _, _, _, transcode in active),
+                'local': sum(session is not None and session.get('location') == 'lan' for _, _, session, _ in active),
+                'remote': sum(session is not None and session.get('location') == 'wan' for _, _, session, _ in active),
+                'now': [row(*item) for item in items[:5]]}
+    r.source(('playing', 'paused', 'transcodes', 'now', 'local', 'remote'), lambda: get('/status/sessions'), sessions, probe=True)
+
+    def libraries():
+        roots = get('/library/sections').findall('Directory')
+        output = []
+        for section in roots[:12]:
+            try:
+                listing = get(f"/library/sections/{segment(section.get('key'))}/all?X-Plex-Container-Start=0&X-Plex-Container-Size=0")
+                count = listing.get('totalSize')
+            except (ValueError, OSError, ElementTree.ParseError, http.client.HTTPException):
+                count = None
+            output.append(details(section.get('title'), count if count is not None else 'Unavailable'))
+        return output
+    r.source(('libraries',), libraries, lambda rows: {'libraries': rows})
+    r.source(('recent',), lambda: get('/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=5'),
+             lambda root: {'recent': [details(item.get('grandparentTitle'), item.get('title')) for item in list(root)[:5]]})
+
+
+def audiobookshelf(config, r):
+    r.headers = {'Authorization': f"Bearer {config['key']}"}
+    libraries = r.get('/api/libraries')['libraries']
+    r.successes += 1
+    r.values['libraries'] = [item.get('name') for item in libraries]
+    r.options = {'libraries': [{'id': item['id'], 'name': item.get('name', item['id'])} for item in libraries]}
+    chosen = config.get('library_id')
+    library = next((item for item in libraries if item['id'] == chosen), None) if chosen else next(iter(libraries), None)
+    if library:
+        path = '/api/libraries/' + segment(library['id'])
+        r.source(('items', 'duration', 'storage', 'authors'), lambda: r.get(path + '/stats'), lambda data: {
+            'items': data.get('totalItems'), 'duration': duration(data.get('totalDuration')),
+            'storage': size(data.get('totalSize')), 'authors': data.get('totalAuthors')})
+        r.source(('recent',), lambda: r.get(query(path + '/items', sort='addedAt', desc=1, limit=5)),
+                 lambda data: {'recent': [item.get('media', {}).get('metadata', {}).get('title', 'Untitled') for item in data['results']]})
+
+        def in_progress(data):
+            shelves, user = data
+            shelf = next((item for item in shelves if item.get('id') == 'continue-listening'), {})
+            progress_by_item = {(entry.get('libraryItemId'), entry.get('episodeId')): entry
+                                for entry in user.get('mediaProgress', [])}
+            def row(item):
+                media = item.get('media') or {}
+                episode = item.get('recentEpisode') or {}
+                progress = progress_by_item.get((item.get('id'), episode.get('id')), {})
+                return details((media.get('metadata') or {}).get('title'), episode.get('title'), pct(progress.get('progress'), 100))
+            return {'progress': [row(item) for item in shelf.get('entities', [])[:5]]}
+        def listening_shelf():
+            shelves = r.get(query(path + '/personalized', limit=5))
+            try:
+                user = r.get('/api/me')
+            except (ValueError, OSError, http.client.HTTPException):
+                user = {}
+            return shelves, user
+        r.source(('progress',), listening_shelf, in_progress)
+    r.source(('today', 'all_time'), lambda: r.get('/api/me/listening-stats'),
+             lambda data: {'today': duration(data.get('today')), 'all_time': duration(data.get('totalTime'))})
+
+
+def immich(config, r):
+    def stats(data):
+        rows = [details(item.get('userName') or item.get('userId'), size(item.get('usage')),
+                        ('quota ' + size(quota)) if (quota := item.get('quotaSizeInBytes')) else None)
+                for item in data.get('usageByUser', [])[:12]]
+        return {'photos': data.get('photos'), 'videos': data.get('videos'), 'storage': size(data.get('usage')),
+                'users': rows if 'usageByUser' in data else None}
+    r.source(('photos', 'videos', 'storage', 'users'), lambda: r.get('/api/server/statistics'), stats, probe=True)
+    r.source(('free',), lambda: r.get('/api/server/storage'),
+             lambda data: {'free': size(data.get('diskAvailableRaw'))})
+
+    def jobs(data):
+        queues = data if isinstance(data, list) else [{'name': name, **value} for name, value in data.items()]
+        rows, failed = [], []
+        for queue in queues:
+            counts = queue.get('statistics') or queue.get('jobCounts') or queue.get('counts') or {}
+            status = queue.get('queueStatus') or {}
+            if isinstance(counts.get('failed'), int):
+                failed.append(counts['failed'])
+            rows.append(details(queue.get('name') or queue.get('id'),
+                                f"{counts['active']} active" if 'active' in counts else None,
+                                f"{counts['waiting']} queued" if 'waiting' in counts else None,
+                                f"{counts['failed']} failed" if 'failed' in counts else None,
+                                'Paused' if status.get('isPaused') or queue.get('isPaused') else None))
+        return {'failed': sum(failed) if len(failed) == len(queues) else None, 'jobs': rows[:16]}
+    def load_queues():
+        try:
+            return r.get('/api/queues')
+        except ValueError:
+            return r.get('/api/jobs')
+    r.source(('failed', 'jobs'), load_queues, jobs)
+
+
+def unifi(config, r):
+    root = '/proxy/network/integration/v1'
+    site_id = config.get('site_id')
+    if not site_id:
+        sites = r.get(root + '/sites')['data']
+        if len(sites) != 1:
+            raise ValueError('Choose a UniFi site ID when the console reports multiple sites.')
+        site_id = sites[0]['id']
+    site = f'{root}/sites/{segment(site_id)}'
+    device_id = config.get('device_id')
+
+    def devices():
+        output = []
+        while True:
+            page = r.get(query(site + '/devices', offset=len(output), limit=100))
+            batch = page['data']
+            output.extend(batch)
+            if len(output) >= page.get('totalCount', len(output)) or not batch:
+                return output
+            if len(output) >= 3000:
+                raise ValueError('Device inventory exceeds the supported size.')
+
+    stats_fields = ('sample', 'uptime', 'cpu', 'memory')
+    needs_gateway = not r.ids.isdisjoint(stats_fields)
+    if (needs_gateway and not device_id) or not r.ids.isdisjoint(('offline', 'updates')):
+        def summarize_devices(items):
+            nonlocal device_id
+            if not device_id:
+                matches = [item for item in items if 'gateway' in [str(feature).lower() for feature in item.get('features', [])]
+                           or str(item.get('model', '')).upper().startswith(('UDM', 'UCG', 'UXG'))]
+                if len(matches) == 1:
+                    device_id = matches[0]['id']
+            return {'offline': sum(item.get('state') in ('OFFLINE', 'CONNECTION_INTERRUPTED', 'ISOLATED') for item in items),
+                    'updates': sum(item.get('firmwareUpdatable') is True for item in items)}
+        r.source(('offline', 'updates'), devices, summarize_devices, probe=True)
+
+    if device_id:
+        def stats(data):
+            heartbeat = data.get('lastHeartbeatAt')
+            age = None
+            if heartbeat:
+                try:
+                    stamp = datetime.fromisoformat(heartbeat.replace('Z', '+00:00'))
+                    age = max(0, int((datetime.now(timezone.utc) - stamp).total_seconds()))
+                except (ValueError, TypeError):
+                    pass
+            return {'sample': f'{age}s old' if age is not None else None, 'uptime': duration(data.get('uptimeSec')),
+                    'cpu': pct(data.get('cpuUtilizationPct')), 'memory': pct(data.get('memoryUtilizationPct'))}
+        r.source(stats_fields, lambda: r.get(f'{site}/devices/{segment(device_id)}/statistics/latest'), stats)
+    r.source(('clients',), lambda: r.get(query(site + '/clients', limit=1)),
+             lambda data: {'clients': data['totalCount']})
+    if not r.successes:
+        r.source((), lambda: r.get(site + '/devices?limit=1'), lambda _: {}, probe=True)
+
+    def health():
+        slug = segment(config.get('legacy_site') or 'default')
+        legacy = '/proxy/network/api/s/' + slug + '/stat/health'
+        if config.get('local_username'):
+            # A local, view-only controller account can read classic Network health.
+            reader = Reader(config)
+            reader.get('/api/auth/login', method='POST', raw=True, headers={'Content-Type': 'application/json'},
+                       body=json.dumps({'username': config['local_username'], 'password': config.get('local_password', '')}))
+            return reader.get(legacy, headers={})
+        return r.get(legacy)
+
+    def wan_health(data):
+        wan = next((item for item in data['data'] if item.get('subsystem') == 'wan'), {})
+        return {'down_rate': rate(wan.get('rx_bytes-r')), 'up_rate': rate(wan.get('tx_bytes-r')),
+                'latency': f"{wan['latency']} ms" if isinstance(wan.get('latency'), (int, float)) else None,
+                'loss': pct(wan.get('packet_loss')), 'failover': wan.get('failover_state') or wan.get('failover_status')}
+    r.source(('down_rate', 'up_rate', 'latency', 'loss', 'failover'), health, wan_health)
+
+
+def website(config, ids):
+    if not ids:
+        return {}
+    client = Client(config)
+    from time import monotonic
+    start = monotonic()
+    status = client.request('', method='HEAD', status_only=True)
+    if status in (405, 501):
+        status = client.request('', status_only=True)
+    values = {'check': f'HTTP {status}', 'latency': f'{(monotonic() - start) * 1000:.0f} ms',
+              'checked': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+    return values
+
+
+def ups(config):
+    data = apcups(config['url'])
+    on_battery = 'ONBATT' in data['STATUS']
+    elapsed = data.get('TONBATT')
+    return {
+        'power': data['STATUS'], 'battery': data.get('BCHARGE'), 'runtime': data.get('TIMELEFT'), 'load': data.get('LOADPCT'),
+        'voltage': data.get('LINEV'), 'on_battery': elapsed if on_battery else '0s',
+        'last_transfer': data.get('LASTXFER'), 'transfers': data.get('NUMXFERS'),
+        'self_test': details(data.get('SELFTEST'), data.get('LASTSTEST')) or None,
+    }
+
+
+READERS = {'radarr': arr, 'sonarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge,
+           'jellyfin': jellyfin, 'plex': plex, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi}
+
+
+def collect_metrics(config):
+    kind = config['kind']
+    ids = selected(config)
+    options = {}
+    if kind == 'link':
+        values = website(config, ids)
+    elif kind == 'apcups':
+        values = ups(config)
+    else:
+        reader = Reader(config)
+        READERS[kind](config, reader)
+        if not reader.successes and reader.failures:
+            raise reader.failures[0]
+        values = reader.values
+        options = getattr(reader, 'options', {})
+    return {field['label']: values.get(field['id']) for field in METRICS[kind] if field['id'] in ids}, options

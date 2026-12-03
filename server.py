@@ -15,7 +15,8 @@ import secrets
 import ssl
 import time
 
-from adapters import CATALOG, poll
+from adapters import CATALOG
+from metrics import METRICS, OPTIONS, collect_metrics, selected
 
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
@@ -23,6 +24,7 @@ ICONS = {f'/icons/{path.name}': path for path in (STATIC / 'icons').iterdir()
          if path.is_file() and path.suffix in ('.png', '.svg')}
 LOCK = Lock()
 WORKERS = ThreadPoolExecutor(max_workers=8)
+SECRET_FIELDS = {'key', 'password', 'username', 'local_username', 'local_password'}
 SESSIONS = {}
 ATTEMPTS = {}
 CACHE = {}
@@ -64,6 +66,16 @@ def clean(data, old=None):
     for field in fields:
         previous = (old or {}).get(field, '') if (old or {}).get('kind') == kind else ''
         record[field] = str(data.get(field, previous))[:4096]
+    same_kind = old if old and old['kind'] == kind else {}
+    for field, _ in OPTIONS.get(kind, []):
+        value = data.get(field, same_kind.get(field, ''))
+        record[field] = value is True if field == 'viewer_details' else str(value).strip()[:256]
+    fields_requested = data.get('metrics', same_kind.get('metrics'))
+    if fields_requested is not None:
+        allowed = {field['id'] for field in METRICS[kind]}
+        if not isinstance(fields_requested, list) or any(not isinstance(field, str) or field not in allowed for field in fields_requested):
+            raise ValueError('Choose valid metrics for this integration.')
+        record['metrics'] = list(dict.fromkeys(fields_requested))
     if 'key' in fields and not record['key']:
         raise ValueError('Enter an API key or token.')
     for field in ('site_id', 'device_id'):
@@ -74,7 +86,8 @@ def clean(data, old=None):
 
 def snapshot(record):
     try:
-        return {'status': 'online', 'metrics': poll(record), 'checked': time.time()}
+        metrics, options = collect_metrics(record)
+        return {'status': 'online', 'metrics': metrics, 'options': options, 'checked': time.time()}
     except ssl.SSLCertVerificationError:
         message = 'Certificate verification failed. Use a trusted certificate or allow an unverified TLS certificate for this integration.'
     except json.JSONDecodeError:
@@ -96,7 +109,7 @@ def collect(record):
 
 
 def service_view(record):
-    return {field: value for field, value in record.items() if field not in ('key', 'password', 'username')} | {
+    return {field: value for field, value in record.items() if field not in SECRET_FIELDS} | {
         'snapshot': CACHE.get(record['id'], {'status': 'pending'})
     }
 
@@ -105,7 +118,7 @@ def schedule():
     with LOCK:
         now = time.time()
         for record in STATE['services']:
-            if record['kind'] == 'link':
+            if record['kind'] == 'link' and not selected(record):
                 CACHE[record['id']] = {'status': 'link'}
                 continue
             cached = CACHE.get(record['id'], {})
@@ -157,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
             schedule()
             with LOCK:
                 services = [service_view(item) for item in STATE['services']]
-            return self.respond(200, {'services': services, 'catalog': CATALOG})
+            return self.respond(200, {'services': services, 'catalog': CATALOG, 'metrics': METRICS, 'options': OPTIONS})
         self.respond(404, {'error': 'Page not found.'})
 
     def authenticated(self):

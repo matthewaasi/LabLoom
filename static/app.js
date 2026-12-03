@@ -133,7 +133,16 @@ function card(service) {
   const metrics = element('dl');
   for (const [name, value] of Object.entries(result.metrics || {})) {
     const metric = element('div');
-    metric.append(element('dt', name), element('dd', value));
+    const summary = element('dd');
+    if (Array.isArray(value) && value.length) {
+      metric.className = 'metric-rows';
+      const list = element('ul');
+      list.append(...value.map(row => element('li', row)));
+      summary.append(list);
+    } else {
+      summary.textContent = Array.isArray(value) ? 'None' : value ?? 'Unavailable';
+    }
+    metric.append(element('dt', name), summary);
     metrics.append(metric);
   }
   if (metrics.children.length) article.append(metrics);
@@ -213,16 +222,61 @@ function fields() {
     label.append(input);
     return label;
   }));
+  $('#integration-options').replaceChildren(...(state.options[kind] || []).map(([field, title]) => {
+    const label = element('label', title, field === 'viewer_details' ? 'check' : undefined);
+    const input = element('input');
+    input.name = field;
+    input.type = field === 'viewer_details' ? 'checkbox' : field === 'local_password' ? 'password' : 'text';
+    if (field === 'viewer_details') input.checked = editing?.kind === kind && editing[field] === true;
+    else if (editing?.kind === kind && field.startsWith('local_')) input.placeholder = 'Leave blank to keep existing';
+    else if (editing?.kind === kind) input.value = editing[field] || '';
+    if (field === 'library_id') {
+      input.setAttribute('list', 'library-options');
+      input.placeholder = 'First available library';
+      const choices = element('datalist');
+      choices.id = 'library-options';
+      label.append(input, choices);
+      return label;
+    }
+    label.append(input);
+    return label;
+  }));
+  const saved = editing?.kind === kind ? editing.metrics : undefined;
+  $('#metric-fields').replaceChildren(...state.metrics[kind].map(metric => {
+    const label = element('label', undefined, 'check');
+    const input = element('input');
+    input.type = 'checkbox';
+    input.name = 'metric';
+    input.value = metric.id;
+    input.checked = saved ? saved.includes(metric.id) : metric.default;
+    label.append(input, document.createTextNode(metric.label));
+    return label;
+  }));
+  if (editing?.kind === kind) showLibraries(editing.snapshot.options?.libraries);
   $('#test-result').textContent = '';
 }
 
+function showLibraries(libraries = []) {
+  const options = $('#library-options');
+  if (!options) return;
+  options.replaceChildren(...libraries.map(library => {
+    const option = element('option', library.name);
+    option.value = library.id;
+    return option;
+  }));
+}
+
 function values() {
-  const data = Object.fromEntries(new FormData(form));
+  const submitted = new FormData(form);
+  const data = Object.fromEntries(submitted);
+  delete data.metric;
+  data.metrics = submitted.getAll('metric');
+  if (form.elements.viewer_details) data.viewer_details = form.elements.viewer_details.checked;
   data.allow_self_signed = form.elements.allow_self_signed.checked;
   if (editing) {
     data.id = editing.id;
     if (editing.kind === data.kind) {
-      for (const key of ['key','username','password']) if (!data[key]) delete data[key];
+      for (const key of ['key','username','password','local_username','local_password']) if (!data[key]) delete data[key];
     }
   }
   return data;
@@ -237,7 +291,10 @@ $('#test').onclick = async () => {
   $('#test').disabled = true;
   try {
     const result = await api('test', values());
-    status.textContent = result.error || 'Connected. ' + Object.entries(result.metrics).map(pair => pair.join(' · ')).join('   ');
+    showLibraries(result.options?.libraries);
+    const metrics = Object.entries(result.metrics || {});
+    const available = metrics.filter(([, value]) => value !== null).length;
+    status.textContent = result.error || (metrics.length ? `Connected. ${available} of ${metrics.length} selected metrics available.` : 'Connected.');
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -268,6 +325,8 @@ async function refresh(force = false) {
     const unchanged = JSON.stringify(state.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics])) ===
       JSON.stringify(data.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics]));
     state.catalog = data.catalog;
+    state.metrics = data.metrics;
+    state.options = data.options;
     state.services = data.services;
     if (force || !unchanged) render();
   } catch (error) {
