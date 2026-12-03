@@ -1,0 +1,11 @@
+FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY server.py adapters.py ./
+COPY static ./static
+RUN mkdir /data && chown 1000:1000 /data
+USER 1000:1000
+EXPOSE 8080
+VOLUME ["/data"]
+HEALTHCHECK CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.getenv('PORT', '8080') + '/healthz', timeout=3)"
+CMD ["python", "server.py"]

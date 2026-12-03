@@ -1,0 +1,248 @@
+"""LabLoom's local dashboard server."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import pbkdf2_hmac
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock
+from urllib.parse import urlsplit
+import hmac
+import json
+import os
+import re
+import secrets
+import ssl
+import time
+
+from adapters import CATALOG, poll
+
+DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
+STATIC = Path(__file__).parent / 'static'
+LOCK = Lock()
+WORKERS = ThreadPoolExecutor(max_workers=8)
+SESSIONS = {}
+ATTEMPTS = {}
+CACHE = {}
+STATE = {'password': None, 'services': []}
+
+
+def save(value):
+    temporary = DATA / 'dashboard.tmp'
+    temporary.write_text(json.dumps(STATE | value, indent=2))
+    temporary.chmod(0o600)
+    temporary.replace(DATA / 'dashboard.json')
+    STATE.update(value)
+
+
+def password_hash(password, salt):
+    return pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600_000).hex()
+
+
+def clean(data, old=None):
+    kind = data.get('kind')
+    if kind not in CATALOG:
+        raise ValueError('Choose an integration type.')
+    name, group, fields = CATALOG[kind]
+    url = str(data.get('url', '')).strip().rstrip('/')
+    parsed = urlsplit(url)
+    schemes = ('tcp',) if kind == 'apcups' else ('http', 'https')
+    if parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError('Enter a base URL using ' + ' or '.join(schemes) + ' without embedded credentials.')
+    if parsed.port is not None and parsed.port < 1:
+        raise ValueError('Enter a valid port.')
+    record = {
+        'id': old['id'] if old else secrets.token_hex(12),
+        'kind': kind,
+        'name': str(data.get('name', '')).strip()[:80] or name,
+        'group': str(data.get('group', '')).strip()[:80] or group,
+        'url': url,
+        'allow_self_signed': data.get('allow_self_signed') is True,
+    }
+    for field in fields:
+        previous = (old or {}).get(field, '') if (old or {}).get('kind') == kind else ''
+        record[field] = str(data.get(field, previous))[:4096]
+    if 'key' in fields and not record['key']:
+        raise ValueError('Enter an API key or token.')
+    for field in ('site_id', 'device_id'):
+        if record.get(field) and not re.fullmatch(r'[a-zA-Z0-9-]{1,80}', record[field]):
+            raise ValueError('Enter a valid UniFi ID.')
+    return record
+
+
+def snapshot(record):
+    try:
+        return {'status': 'online', 'metrics': poll(record), 'checked': time.time()}
+    except ssl.SSLCertVerificationError:
+        message = 'Certificate verification failed. Use a trusted certificate or allow an unverified TLS certificate for this integration.'
+    except json.JSONDecodeError:
+        message = 'The service did not return JSON. Check the base URL.'
+    except ValueError as error:
+        message = str(error)
+    except (OSError, TimeoutError):
+        message = 'Could not reach the service. Check the host, port, and Docker network.'
+    except Exception:
+        message = 'The service returned an unexpected response.'
+    return {'status': 'error', 'error': message, 'checked': time.time()}
+
+
+def collect(record):
+    result = snapshot(record)
+    with LOCK:
+        if any(item == record for item in STATE['services']):
+            CACHE[record['id']] = result
+
+
+def service_view(record):
+    return {field: value for field, value in record.items() if field not in ('key', 'password', 'username')} | {
+        'snapshot': CACHE.get(record['id'], {'status': 'pending'})
+    }
+
+
+def schedule():
+    with LOCK:
+        now = time.time()
+        for record in STATE['services']:
+            if record['kind'] == 'link':
+                CACHE[record['id']] = {'status': 'link'}
+                continue
+            cached = CACHE.get(record['id'], {})
+            interval = 4 if record['kind'] == 'unifi' else 20
+            if cached.get('running') or now - cached.get('checked', 0) < interval:
+                continue
+            CACHE[record['id']] = cached | {'running': True}
+            WORKERS.submit(collect, record.copy())
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def respond(self, status, payload, content_type='application/json', headers=None):
+        if content_type == 'application/json':
+            payload = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(payload)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        files = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
+        if path in files:
+            name, media = files[path]
+            return self.respond(200, (STATIC / name).read_bytes(), media)
+        if path == '/healthz':
+            return self.respond(200, {'ok': True})
+        if path == '/api/session':
+            return self.respond(200, {'configured': bool(STATE['password']), 'authenticated': self.authenticated()})
+        if not self.authenticated():
+            return self.respond(401, {'error': 'Sign in to continue.'})
+        if path == '/api/dashboard':
+            schedule()
+            with LOCK:
+                services = [service_view(item) for item in STATE['services']]
+            return self.respond(200, {'services': services, 'catalog': CATALOG})
+        self.respond(404, {'error': 'Page not found.'})
+
+    def authenticated(self):
+        return SESSIONS.get(self.token(), 0) > time.time()
+
+    def token(self):
+        cookie = SimpleCookie()
+        cookie.load(self.headers.get('Cookie', ''))
+        return cookie['labloom'].value if 'labloom' in cookie else ''
+
+    def do_POST(self):
+        try:
+            if self.headers.get_content_type() != 'application/json':
+                return self.respond(415, {'error': 'Expected JSON.'})
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 32768:
+                return self.respond(400, {'error': 'Invalid request length.'})
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError('Expected an object.')
+            self.post(urlsplit(self.path).path, data)
+        except (ValueError, TypeError, KeyError) as error:
+            self.respond(400, {'error': str(error)})
+
+    def post(self, path, data):
+        if path in ('/api/setup', '/api/login'):
+            return self.sign_in(path, data)
+        if not self.authenticated():
+            return self.respond(401, {'error': 'Sign in to continue.'})
+        if path == '/api/logout':
+            SESSIONS.pop(self.token(), None)
+            return self.respond(200, {}, headers={'Set-Cookie': 'labloom=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict'})
+        with LOCK:
+            services = STATE['services']
+            old = next((item for item in services if item['id'] == data.get('id')), None)
+            if data.get('id') and not old:
+                return self.respond(404, {'error': 'Integration no longer exists.'})
+            if path == '/api/delete' and old:
+                save({'services': [item for item in services if item != old]})
+                CACHE.pop(old['id'], None)
+            elif path == '/api/move' and old:
+                items = services.copy()
+                current = items.index(old)
+                target = current + (-1 if data.get('direction') == 'up' else 1)
+                if 0 <= target < len(items):
+                    items[current], items[target] = items[target], items[current]
+                    save({'services': items})
+            elif path in ('/api/save', '/api/test'):
+                record = clean(data, old)
+                if path == '/api/save':
+                    save({'services': [record if item == old else item for item in services] if old else services + [record]})
+                    CACHE.pop(record['id'], None)
+            else:
+                return self.respond(404, {'error': 'Action not found.'})
+        if path == '/api/test':
+            return self.respond(200, snapshot(record))
+        self.respond(200, {'ok': True})
+
+    def sign_in(self, path, data):
+        password = data.get('password', '')
+        if not isinstance(password, str) or not 1 <= len(password) <= 256:
+            raise ValueError('Enter a valid password.')
+        with LOCK:
+            now = time.time()
+            address = self.client_address[0]
+            recent = [attempt for attempt in ATTEMPTS.get(address, []) if now - attempt < 60]
+            if len(recent) >= 6:
+                return self.respond(429, {'error': 'Too many attempts. Try again in a minute.'})
+            ATTEMPTS[address] = recent + [now]
+            existing = STATE['password']
+            if path == '/api/setup':
+                if existing:
+                    return self.respond(409, {'error': 'LabLoom is already set up.'})
+                if len(password) < 12:
+                    raise ValueError('Use at least 12 characters.')
+                salt = secrets.token_hex(16)
+                save({'password': {'salt': salt, 'digest': password_hash(password, salt)}})
+            elif not existing or not hmac.compare_digest(existing['digest'], password_hash(password, existing['salt'])):
+                return self.respond(401, {'error': 'Incorrect password.'})
+            ATTEMPTS.pop(address, None)
+            for token in list(SESSIONS):
+                if SESSIONS[token] <= now:
+                    del SESSIONS[token]
+            token = secrets.token_urlsafe(32)
+            SESSIONS[token] = now + 86400
+        secure = '; Secure' if os.getenv('LABLOOM_SECURE_COOKIE') == '1' else ''
+        self.respond(200, {'ok': True}, headers={'Set-Cookie': f'labloom={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400{secure}'})
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    DATA.mkdir(parents=True, exist_ok=True)
+    if (DATA / 'dashboard.json').exists():
+        STATE.update(json.loads((DATA / 'dashboard.json').read_text()))
+    port = int(os.getenv('PORT', '8080'))
+    print(f'LabLoom listening on port {port}', flush=True)
+    ThreadingHTTPServer((os.getenv('LABLOOM_BIND', '0.0.0.0'), port), Handler).serve_forever()
