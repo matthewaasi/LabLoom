@@ -62,4 +62,4 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content_type, 'application/json')
         self.assertEqual(payload, {'version': server.VERSION})
-        self.assertEqual(server.VERSION, '1.7')
+        self.assertEqual(server.VERSION, '1.8')

@@ -11,7 +11,7 @@ const form = $('#integration-form');
 const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 const defaults = {
   apcups: ['tcp', 3551], audiobookshelf: ['http', 13378], deluge: ['http', 8112],
-  immich: ['http', 2283], jellyfin: ['http', 8096], plex: ['http', 32400],
+  immich: ['http', 2283], jellyfin: ['http', 8096], lidarr: ['http', 8686], plex: ['http', 32400],
   qbittorrent: ['http', 8080], radarr: ['http', 7878], sabnzbd: ['http', 8080], slskd: ['http', 5030],
   sonarr: ['http', 8989], unifi: ['https', 443]
 };
@@ -105,9 +105,15 @@ function render() {
   }
 }
 
+function attention(service) {
+  const field = (state.metrics?.[service.kind] || []).find(item => item.id === 'imports');
+  const value = field && service.snapshot.metrics?.[field.label];
+  return typeof value === 'number' && value > 0;
+}
+
 function card(service) {
   const result = service.snapshot;
-  const article = element('article', undefined, 'card');
+  const article = element('article', undefined, 'card' + (attention(service) ? ' attention' : ''));
   const top = element('div', undefined, 'card-head');
   if (defaults[service.kind]) {
     const icon = element('img', undefined, 'badge service-icon');

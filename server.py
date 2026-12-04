@@ -17,7 +17,7 @@ import time
 from adapters import CATALOG
 from metrics import METRICS, OPTIONS, collect_metrics, selected
 
-VERSION = '1.7'
+VERSION = '1.8'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'

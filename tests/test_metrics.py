@@ -40,6 +40,15 @@ class MetricsTests(unittest.TestCase):
                 self.assertEqual(metrics['Imports needing attention'], 1)
                 self.assertIn('50.0%', metrics['Queue details'][1])
 
+    def test_lidarr_reads_music_queue(self):
+        metrics, _ = collect('lidarr', {'/api/v1/health': [], '/api/v1/queue': {'totalRecords': 2, 'records': [
+            {'title': 'Artist - Album', 'artist': {'title': 'Artist'}, 'size': 50, 'sizeleft': 0, 'trackedDownloadState': 'importBlocked'},
+            {'title': 'Artist - Other', 'artist': {'title': 'Artist'}, 'size': 100, 'sizeleft': 50, 'timeleft': '00:01:00'},
+        ]}}, metrics=['queued', 'imports', 'queue'])
+        self.assertEqual(metrics['Queue'], 2)
+        self.assertEqual(metrics['Imports needing attention'], 1)
+        self.assertIn('50.0%', metrics['Queue details'][1])
+
     def test_slskd_keeps_downloads_when_upload_endpoint_fails(self):
         metrics, _ = collect('slskd', {
             '/api/v0/application': {'server': {'isConnected': True}, 'shares': {'files': 5}},

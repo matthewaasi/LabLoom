@@ -18,6 +18,8 @@ SPEC = {
                'owned:Movies with files|upcoming:Upcoming releases (7 days)|space:Free space by root folder|queue:Queue details'),
     'sonarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored episodes|'
                'upcoming:Episodes airing (7 days)|series:Monitored series|space:Free space by root folder|queue:Queue details'),
+    'lidarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored tracks|'
+               'owned:Artists with files|upcoming:Albums releasing (7 days)|artists:Monitored artists|space:Free space by root folder|queue:Queue details'),
     'slskd': ('*connection:Soulseek connection|*down:Active downloads|*up:Active uploads|*queued:Queued downloads|'
               'queued_uploads:Queued uploads|down_rate:Download rate|up_rate:Upload rate|failed:Failed transfers|'
               'shared:Shared files|scan:Share scan|transfers:Active transfers'),
@@ -144,7 +146,10 @@ class Reader:
 
 def arr(config, r):
     is_movie = config['kind'] == 'radarr'
-    base = '/api/v3'
+    is_music = config['kind'] == 'lidarr'
+    base = '/api/v1' if is_music else '/api/v3'
+    include = {'includeMovie': 'true'} if is_movie else (
+        {'includeArtist': 'true', 'includeTrack': 'true'} if is_music else {'includeSeries': 'true', 'includeEpisode': 'true'})
     r.source(('health',), lambda: r.get(base + '/health'), lambda data: {'health': len(data)}, probe=True)
 
     def queue_data():
@@ -153,8 +158,7 @@ def arr(config, r):
         output = []
         page = 1
         while True:
-            response = r.get(query(base + '/queue', page=page, pageSize=100,
-                                   **({'includeMovie': 'true'} if is_movie else {'includeSeries': 'true', 'includeEpisode': 'true'})))
+            response = r.get(query(base + '/queue', page=page, pageSize=100, **include))
             batch = response['records']
             output.extend(batch)
             total = response['totalRecords']
@@ -177,11 +181,16 @@ def arr(config, r):
             left = item.get('sizeleft')
             progress = pct((total - left) / total, 100) if total and left is not None else None
             reasons = [message for section in item.get('statusMessages', []) for message in section.get('messages', [])]
-            movie = item.get('movie') or {}
-            series = item.get('series') or {}
-            episode = item.get('episode') or {}
-            rows.append(details(movie.get('title') or series.get('title') or item.get('title'),
-                                episode.get('title'), progress, item.get('timeleft'), reasons[0] if reasons else item.get('errorMessage')))
+            title, subtitle = item.get('title'), None
+            if is_movie:
+                title = (item.get('movie') or {}).get('title') or title
+            elif is_music:
+                title = (item.get('artist') or {}).get('title') or title
+                subtitle = (item.get('album') or {}).get('title')
+            else:
+                title = (item.get('series') or {}).get('title') or title
+                subtitle = (item.get('episode') or {}).get('title')
+            rows.append(details(title, subtitle, progress, item.get('timeleft'), reasons[0] if reasons else item.get('errorMessage')))
         return {'queued': data['totalRecords'], 'imports': None if data.get('truncated') else sum(map(warning, entries)),
                 'queue': rows}
 
@@ -193,8 +202,13 @@ def arr(config, r):
     else:
         r.source(('missing',), lambda: r.get(query(base + '/wanted/missing', page=1, pageSize=1, monitored='true')),
                  lambda data: {'missing': data['totalRecords']})
-        r.source(('series',), lambda: r.get(base + '/series'),
-                 lambda items: {'series': sum(item.get('monitored') is True for item in items)})
+        if is_music:
+            r.source(('owned', 'artists'), lambda: r.get(base + '/artist'), lambda items: {
+                'owned': sum(item.get('hasFile') is True for item in items),
+                'artists': sum(item.get('monitored') is True for item in items)})
+        else:
+            r.source(('series',), lambda: r.get(base + '/series'),
+                     lambda items: {'series': sum(item.get('monitored') is True for item in items)})
     if 'upcoming' in r.ids:
         first = datetime.now(timezone.utc).date()
         last = first + timedelta(days=7)
@@ -670,7 +684,7 @@ def unraid_host():
     return values
 
 
-READERS = {'radarr': arr, 'sonarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
+READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
            'jellyfin': jellyfin, 'plex': plex, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi}
 
 

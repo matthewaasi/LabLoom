@@ -12,7 +12,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 
 | Integration | Connection | Card |
 | --- | --- | --- |
-| Radarr, Sonarr | API key | Queue, import warnings, health, missing media, calendar and free space |
+| Radarr, Sonarr, Lidarr | API key | Queue, import warnings, health, missing media, calendar and free space |
 | slskd | Read-only API key | Connection, active or queued transfers, average transfer rates and share stats |
 | qBittorrent | WebUI credentials | Transfer rates, states, session totals, disk space and optional category filter |
 | SABnzbd | API Key from Config → General | Queue status, throughput, remaining size, disk space, post-processing and history |
@@ -65,4 +65,4 @@ Open **Settings** to configure the polling interval for each integration type. E
 
 For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving. Website links have no default address.
 
-Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), [Immich](https://github.com/immich-app/immich), and [SABnzbd](https://github.com/sabnzbd/sabnzbd/blob/develop/icons/logo-arrow.svg) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, UniFi, and APC. Brand marks belong to their respective owners.
+Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Lidarr](https://github.com/Lidarr/Lidarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), [Immich](https://github.com/immich-app/immich), and [SABnzbd](https://github.com/sabnzbd/sabnzbd/blob/develop/icons/logo-arrow.svg) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, UniFi, and APC. Brand marks belong to their respective owners.
