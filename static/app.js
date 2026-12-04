@@ -63,7 +63,7 @@ function render() {
   const nodes = [];
   if (state.manage && !state.dashboardOrder && matches.length) {
     const grid = element('div', undefined, 'grid');
-    grid.append(...matches.sort((a, b) => byName.compare(a.name, b.name)).map(card));
+    grid.append(...matches.map(card));
     nodes.push(grid);
   } else for (const group of new Set(matches.map(service => service.group))) {
     const section = element('section', undefined, 'group');

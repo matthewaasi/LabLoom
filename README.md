@@ -84,7 +84,7 @@ Open **Settings** to configure the polling interval for each integration type. E
 
 ## Dashboard sections and defaults
 
-**Manage** lists integrations alphabetically. Use **Edit dashboard order** to arrange cards on the overview. The **Dashboard Section** field accepts an existing section or a new name.
+**Manage** lists integrations in the same order as the overview. Use **Edit dashboard order** to rearrange cards. The **Dashboard Section** field accepts an existing section or a new name.
 
 For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving. Website links have no default address.
 
