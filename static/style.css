@@ -81,3 +81,38 @@ dl .metric-unavailable dd {
   stroke-width: 1.5;
   opacity: .8;
 }
+/* Downloads group: everything turns green while a download is active */
+.card.downloads-active, .card.downloads-active dt, .card.downloads-active dd { color: #5ee08a; }
+/* View tabs */
+.tabs { display: flex; gap: .3rem; margin-right: .4rem; }
+.tabs .tab.active { background: var(--accent); color: #161b35; border-color: var(--accent); font-weight: 700; }
+/* Unraid banner */
+#unraid-banner { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; gap: 1.2rem; justify-content: center; align-items: center; flex-wrap: wrap; padding: .4rem 1rem; background: #171a24f2; border-top: 1px solid var(--line); }
+.banner-cell { display: flex; align-items: center; gap: .5rem; }
+.banner-label { color: var(--muted); font-size: .83rem; white-space: nowrap; }
+.banner-graph { width: 220px; height: 34px; color: var(--accent); }
+.banner-graph polyline { fill: none; stroke: currentColor; stroke-width: 1.5; opacity: .9; }
+.banner-value { font-weight: 650; min-width: 3.6em; text-align: right; }
+body.banner-visible main { padding-bottom: 4.6rem; }
+@media (max-width: 575px) { .banner-graph { width: 110px; } #unraid-banner { gap: .6rem; } }
+/* Emporia history viewer */
+.emporia-controls { display: flex; align-items: end; gap: .7rem; flex-wrap: wrap; }
+.seg { display: flex; gap: .3rem; }
+.seg button.active { background: var(--accent); color: #161b35; border-color: var(--accent); font-weight: 700; }
+#emporia-chart { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: .6rem; margin-top: .6rem; }
+.emporia-svg { display: block; width: 100%; height: auto; }
+.emporia-grid { stroke: var(--line); stroke-width: 1; }
+.emporia-axis { fill: var(--muted); font-size: 12px; }
+.emporia-hit { fill: transparent; }
+.emporia-hit.drill { cursor: pointer; }
+.emporia-hit.drill:hover { fill: #ffffff0d; }
+.circuit-list { display: grid; gap: .3rem; margin-top: .7rem; }
+.circuit-row { display: grid; grid-template-columns: minmax(90px, 200px) 1fr auto; gap: .6rem; align-items: center; font-size: .9rem; }
+.circuit-name { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.circuit-bar { display: block; background: #141822; border: 1px solid var(--line); border-radius: 6px; height: 14px; overflow: hidden; }
+.circuit-fill { display: block; height: 100%; background: var(--accent); }
+.circuit-total { font-weight: 650; white-space: nowrap; }
+/* Settings dialog sections */
+dialog fieldset { border: 1px solid var(--line); border-radius: 10px; margin: .7rem 0; padding: .2rem .8rem .6rem; }
+dialog fieldset legend { color: var(--muted); font-size: .85rem; padding: 0 .3rem; }
+dialog fieldset .actions { margin-top: .45rem; }

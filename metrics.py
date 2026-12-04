@@ -15,11 +15,11 @@ from adapters import EMPORIA, Client, ServiceError, apcups, traffic
 
 # Stable identifiers are persisted. A leading asterisk marks a default.
 SPEC = {
-    'radarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Monitored movies missing|'
+    'radarr': ('*queued:Active downloads|*imports:Imports needing attention|*health:Health warnings|missing:Monitored movies missing|'
                'owned:Movies with files|upcoming:Upcoming releases (7 days)|space:Free space by root folder|queue:Queue details'),
-    'sonarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored episodes|'
+    'sonarr': ('*queued:Active downloads|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored episodes|'
                'upcoming:Episodes airing (7 days)|series:Monitored series|space:Free space by root folder|queue:Queue details'),
-    'lidarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored tracks|'
+    'lidarr': ('*queued:Active downloads|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored tracks|'
                'owned:Artists with files|upcoming:Albums releasing (7 days)|artists:Monitored artists|space:Free space by root folder|queue:Queue details'),
     'slskd': ('*connection:Soulseek connection|*down:Active downloads|*up:Active uploads|*queued:Queued downloads|'
               'queued_uploads:Queued uploads|down_rate:Download rate|up_rate:Upload rate|rates:Download / upload rates|failed:Failed transfers|'
@@ -27,10 +27,10 @@ SPEC = {
     'qbittorrent': ('*down_rate:Download rate|*up_rate:Upload rate|*down:Active downloads|*seeding:Seeding|'
                     'rates:Download / upload rates|stalled:Stalled torrents|errors:Errored torrents|paused:Paused torrents|space:Download volume free|'
                     'received:Downloaded this session|sent:Uploaded this session|torrents:Active torrents'),
-    'deluge': ('*connection:Daemon connection|*down_rate:Download rate|*up_rate:Upload rate|*down:Downloading|*seeding:Seeding|'
+    'deluge': ('*connection:Daemon connection|*down_rate:Download rate|*up_rate:Upload rate|*down:Active downloads|*seeding:Seeding|'
                'rates:Download / upload rates|queued:Queued torrents|paused:Paused torrents|errors:Errored torrents|'
                'space:Download folder free|peers:Connected peers|torrents:Active torrents'),
-    'sabnzbd': ('*status:Queue status|*queued:Queued downloads|*down_rate:Download rate|*remaining:Queue remaining|'
+    'sabnzbd': ('*status:Queue status|*queued:Active downloads|*down_rate:Download rate|*remaining:Queue remaining|'
                 'eta:Queue time left|warnings:Warnings|temporary_space:Temporary folder free|complete_space:Completed folder free|'
                 'failed:Failed jobs|postprocessing:Post-processing jobs|today:Downloaded today|queue:Queue details|history:Recent history'),
     'jellyfin': ('*playing:Playing|*paused:Paused|*transcodes:Transcodes|now:Now playing|libraries:Library counts|recent:Recently added'),
@@ -48,7 +48,6 @@ SPEC = {
                'ram_total:RAM total|copy:Intel iGPU Copy|enhance:Intel iGPU Video Enhance|system_age:CPU / RAM sample age|gpu_age:iGPU sample age'),
     'emporia_vue': ('*power:Whole-home power|*circuits:Circuit breakdown|*connection:Monitor connection'),
     'emporia_evse': ('*status:Charger status|*rate:Charge rate|*session:Current session|*power:Charging power'),
-    'link': 'check:HTTP status|latency:HTTP response time|checked:Last HTTP check',
 }
 METRICS = {
     kind: [{'id': ident.lstrip('*'), 'label': label, 'default': ident.startswith('*')}
@@ -830,20 +829,6 @@ def emporia_evse(config, r):
     r.source(('power',), lambda: emporia_usage(r, gid), power_summary)
 
 
-def website(config, ids):
-    if not ids:
-        return {}
-    client = Client(config)
-    from time import monotonic
-    start = monotonic()
-    status = client.request('', method='HEAD', status_only=True)
-    if status in (405, 501):
-        status = client.request('', status_only=True)
-    values = {'check': f'HTTP {status}', 'latency': f'{(monotonic() - start) * 1000:.0f} ms',
-              'checked': datetime.now(timezone.utc).isoformat(timespec='seconds')}
-    return values
-
-
 def ups(config):
     data = apcups(config['url'])
     on_battery = 'ONBATT' in data['STATUS']
@@ -856,9 +841,9 @@ def ups(config):
     }
 
 
-def unraid_host():
+def unraid_samples():
+    """Read the host collector files once; return (system fields, system age, GPU fields, GPU age)."""
     directory = Path(os.getenv('LABLOOM_HOST_STATS', '/host-stats'))
-    values = {}
 
     def fresh_sample(name):
         try:
@@ -871,6 +856,41 @@ def unraid_host():
         return [], None
 
     system, system_age = fresh_sample('system')
+    gpu, gpu_age = fresh_sample('gpu')
+    return system, system_age, gpu, gpu_age
+
+
+def unraid_numeric():
+    """Return numeric originals for the dashboard banner graphs: CPU and RAM percent plus the busiest iGPU engine."""
+    system, _, gpu, _ = unraid_samples()
+    values = {}
+    try:
+        total_ticks, idle_ticks, total_memory, available_memory = map(int, system)
+        if total_ticks > 0 and 0 <= idle_ticks <= total_ticks:
+            values['cpu'] = round((1 - idle_ticks / total_ticks) * 100, 1)
+        if total_memory > 0 and 0 <= available_memory <= total_memory:
+            values['ram'] = round((total_memory - available_memory) / total_memory * 100, 1)
+    except ValueError:
+        pass
+    engines = []
+    for field in gpu:
+        engine, _, raw_value = field.partition('=')
+        if engine in ('video', 'render', 'copy', 'enhance'):
+            try:
+                number = float(raw_value)
+                if 0 <= number <= 100:
+                    engines.append(number)
+            except ValueError:
+                continue
+    if engines:
+        values['gpu'] = round(max(engines), 1)
+    return values
+
+
+def unraid_host():
+    values = {}
+
+    system, system_age, gpu, gpu_age = unraid_samples()
     try:
         total_ticks, idle_ticks, total_memory, available_memory = map(int, system)
         if total_ticks > 0 and 0 <= idle_ticks <= total_ticks:
@@ -883,7 +903,6 @@ def unraid_host():
     except ValueError:
         pass
 
-    gpu, gpu_age = fresh_sample('gpu')
     gpu_values = {}
     for field in gpu:
         engine, _, raw_value = field.partition('=')
@@ -914,9 +933,7 @@ def collect_metrics(config, raw=None):
     ids = selected(config)
     options = {}
     reasons = {}
-    if kind == 'link':
-        values = website(config, ids)
-    elif kind == 'apcups':
+    if kind == 'apcups':
         values = ups(config)
     elif kind == 'unraid':
         values = unraid_host()

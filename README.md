@@ -26,7 +26,6 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Emporia Vue | Emporia account email and password | Whole-home power, circuit breakdown, monitor connection |
 | Emporia EV Charger | Emporia account email and password | Charger status, charge rate, current session, charging power |
 | Unraid Host | Read-only host collector mount | Host CPU, RAM, and Intel iGPU engine usage |
-| Website link | HTTP(S) URL | Clickable link and optional HTTP status, latency and timestamp |
 
 Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that a service cannot supply show **Unavailable**, along with the reason when LabLoom can determine one — for example, a request that failed or timed out, or a field the console no longer reports. Use **Test connection** to see how many selections returned data and why the rest are unavailable. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. qBittorrent, Deluge, and slskd can display separate rates or a combined download/upload row in Mbps or MiB/s. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
 
@@ -44,6 +43,10 @@ Emporia does not offer an API-key program, so LabLoom signs in to the Emporia cl
 
 The Vue card shows whole-home power plus a per-circuit breakdown using the channel names from your Emporia app, and the charger card shows live status, configured charge rate, session energy/duration/cost, and charging power. Readings come from the Emporia cloud at the integration's polling interval (20 seconds by default), so compare against the Emporia app rather than treating LabLoom as a metering-grade source.
 
+### Emporia history viewer
+
+Once an Emporia integration is configured, an **Emporia** tab appears in the header. It opens a history viewer modeled on the Emporia app's own charts: Today / Week / Month / Year bar charts of energy use in kWh, stacked by circuit, with a per-circuit breakdown list underneath. Click a day bar to drill into that day's hourly detail, or a month bar for its daily split, and use **Back** to return. The EV charger gets the same viewer for charging energy. Data is fetched from the Emporia cloud when the view opens and every 30 seconds while it is open, so compare against the Emporia app.
+
 ### Unraid host CPU, RAM, and Intel iGPU
 
 1. Save [`scripts/unraid-host-stats.sh`](scripts/unraid-host-stats.sh) on Unraid, for example at `/boot/config/labloom-host-stats.sh`. The script uses Bash, standard Linux utilities, and the host's existing `intel_gpu_top` command for optional GPU readings.
@@ -58,6 +61,8 @@ The Vue card shows whole-home power plus a per-circuit breakdown using the chann
 4. In LabLoom, add **Unraid Host** and use **Test connection**. The card uses the local mount and requires no address or credential.
 
 CPU usage is based on host CPU counter deltas. RAM used is total less available RAM. The Intel collector reports Video and Render/3D utilization, with optional Copy and Video Enhance where the driver provides them. If multiple engines in a class are reported individually, the card shows the busiest one. The collector writes samples about every two seconds and LabLoom expires samples after ten seconds. CPU and RAM remain available without GPU telemetry. If Intel GPU selection needs to be explicit, set `LABLOOM_INTEL_DEVICE=drm:/dev/dri/card0`, substituting the device shown by `intel_gpu_top -L`.
+
+When the Unraid Host integration reports fresh samples, LabLoom pins a banner to the bottom of the screen with live graphs of the last 60 seconds. Choose which graphs appear (CPU, RAM, Intel iGPU) under **Settings → Unraid banner**. The banner keeps its own rolling 60-second window in the browser, so it works with or without the Postgres history.
 
 ### Metric history in Postgres (optional)
 
@@ -78,14 +83,22 @@ Sparklines need numeric originals, which only some integrations emit today: the 
 
 Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Run `python3 -m unittest discover -s tests` for the mocked API checks. Use the app's **Test connection** button to confirm an integration against your installed version.
 
-## Polling settings
+## Settings
 
-Open **Settings** to configure the polling interval for each integration type. Enter a whole number from 2 to 3600 seconds, or leave it blank to use the default. Changes apply to all cards of that type and persist in appdata. The dashboard checks for new samples every two seconds while open, and **Test connection** runs immediately.
+Open **Settings** to configure three separate sections:
+
+- **Polling intervals** — seconds between checks for each integration type. Enter a whole number from 2 to 3600, or leave it blank to use the default. Changes apply to all cards of that type and persist in appdata.
+- **Database (Postgres history)** — retention (1–3650 days, default 90) and a **Test connection** button that verifies the database answers queries.
+- **Unraid banner** — which live graphs the bottom-of-screen banner shows.
+
+The dashboard checks for new samples every two seconds while open, and **Test connection** runs immediately.
 
 ## Dashboard sections and defaults
 
 **Manage** shows the same sections and card order as the overview, with edit controls on each card. Use **Edit dashboard order** to reveal Earlier/Later buttons for rearranging cards. The **Dashboard Section** field accepts an existing section or a new name.
 
-For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving. Website links have no default address.
+For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving.
+
+Every downloader labels its active transfer count **Active downloads**, and cards in the Downloads section turn green while that count is above zero.
 
 Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Lidarr](https://github.com/Lidarr/Lidarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), [Immich](https://github.com/immich-app/immich), and [SABnzbd](https://github.com/sabnzbd/sabnzbd/blob/develop/icons/logo-arrow.svg) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, UniFi, and APC. Brand marks belong to their respective owners.

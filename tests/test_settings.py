@@ -39,7 +39,7 @@ class SettingsTests(unittest.TestCase):
             request.post('/api/settings', {'poll_intervals': {}})
             self.assertEqual(request.do_GET()[1]['poll_intervals'], {})
 
-    def test_scheduler_uses_override_and_skips_plain_links(self):
+    def test_scheduler_uses_override_and_skips_retired_links(self):
         services = [{'id': 'slow', 'kind': 'slskd'}, {'id': 'fast', 'kind': 'unifi'}, {'id': 'link', 'kind': 'link'}]
         cache = {key: {'checked': 100} for key in ('slow', 'fast')}
         with patch.object(server, 'STATE', {'services': services, 'poll_intervals': {'slskd': 30, 'unifi': 5}}), patch.object(
@@ -47,7 +47,7 @@ class SettingsTests(unittest.TestCase):
         ), patch.object(server.time, 'time', return_value=106), patch.object(server.WORKERS, 'submit') as submit:
             server.schedule()
             submit.assert_called_once_with(server.collect, services[1])
-            self.assertEqual(cache['link']['status'], 'link')
+            self.assertNotIn('link', cache)
 
     def test_settings_require_access_and_favicon_is_public(self):
         request = Request('/api/settings', False)
@@ -62,4 +62,17 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content_type, 'application/json')
         self.assertEqual(payload, {'version': server.VERSION})
-        self.assertEqual(server.VERSION, '1.21')
+        self.assertEqual(server.VERSION, '1.22')
+
+    def test_unraid_banner_setting_validates_and_persists(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'DATA', Path(directory)), patch.object(
+            server, 'STATE', {'passwordless': True, 'services': []},
+        ):
+            request = Request('/api/settings', True)
+            self.assertEqual(request.do_GET()[1]['unraid_banner'], ['cpu', 'ram', 'gpu'])
+            request.post('/api/settings', {'poll_intervals': {}, 'unraid_banner': ['gpu', 'cpu']})
+            disk = json.loads((Path(directory) / 'dashboard.json').read_text())
+            self.assertEqual(disk['unraid_banner'], ['gpu', 'cpu'])
+            self.assertEqual(request.do_GET()[1]['unraid_banner'], ['gpu', 'cpu'])
+            with self.assertRaises(ValueError):
+                request.post('/api/settings', {'poll_intervals': {}, 'unraid_banner': ['nope']})

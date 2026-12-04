@@ -125,6 +125,13 @@ def _run(sql, params=None):
                     raise HistoryError(STATUS['error']) from None
 
 
+def ping():
+    """Verify the configured database answers a trivial query; raises HistoryError when it cannot."""
+    if settings() is None:
+        raise HistoryError('Postgres history is not configured.')
+    _run('SELECT 1')
+
+
 def record(service_id, kind, values):
     """Store one numeric sample; callers treat this as best effort."""
     _run('INSERT INTO labloom_samples (service_id, kind, captured_at, values) '

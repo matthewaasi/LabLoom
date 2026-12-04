@@ -50,7 +50,7 @@ class MetricsTests(unittest.TestCase):
             {'title': 'Artist - Album', 'artist': {'title': 'Artist'}, 'size': 50, 'sizeleft': 0, 'trackedDownloadState': 'importBlocked'},
             {'title': 'Artist - Other', 'artist': {'title': 'Artist'}, 'size': 100, 'sizeleft': 50, 'timeleft': '00:01:00'},
         ]}}, metrics=['queued', 'imports', 'queue'])
-        self.assertEqual(metrics['Queue'], 2)
+        self.assertEqual(metrics['Active downloads'], 2)
         self.assertEqual(metrics['Imports needing attention'], 1)
         self.assertIn('50.0%', metrics['Queue details'][1])
 
@@ -139,7 +139,7 @@ class MetricsTests(unittest.TestCase):
             record = clean({'kind': 'sabnzbd', 'url': 'http://lab.test', 'key': 'secret+key',
                             'metrics': ['queued', 'down_rate', 'queue', 'failed', 'history']})
             metrics, _, _ = collect_metrics(record)
-        self.assertEqual(metrics['Queued downloads'], 3)
+        self.assertEqual(metrics['Active downloads'], 3)
         self.assertEqual(metrics['Download rate'], '8.39 Mbps')
         self.assertEqual(metrics['Queue details'], ['Archive · 45.0%'])
         self.assertEqual(metrics['Failed jobs'], 2)
@@ -271,11 +271,7 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(seen['/api/v2/sync/maindata']['limit'], LIST_LIMIT)
         self.assertEqual(seen['/api/v1/artist']['limit'], LIST_LIMIT)
 
-    def test_ups_and_website(self):
+    def test_ups(self):
         with patch('metrics.apcups', return_value={'STATUS': 'ONBATT', 'TONBATT': '12 Seconds', 'NUMXFERS': '1'}):
             ups, _, _ = collect_metrics({'kind': 'apcups', 'url': 'tcp://lab.test', 'metrics': ['power', 'on_battery', 'transfers']})
         self.assertEqual(ups['Time on battery'], '12 Seconds')
-        site, _ = collect('link', {'': 503}, metrics=['check', 'latency'])
-        self.assertEqual(site['HTTP status'], 'HTTP 503')
-        empty, _ = collect('link', {})
-        self.assertEqual(empty, {})

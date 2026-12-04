@@ -24,7 +24,6 @@ CATALOG = {
     'emporia_vue': ('Emporia Vue', 'Infrastructure', ['email', 'password']),
     'emporia_evse': ('Emporia EV Charger', 'Infrastructure', ['email', 'password']),
     'unraid': ('Unraid Host', 'Infrastructure', []),
-    'link': ('Website link', 'Links', []),
 }
 
 

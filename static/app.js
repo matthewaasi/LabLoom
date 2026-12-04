@@ -5,7 +5,7 @@ const element = (tag, text, className) => {
   if (className) node.className = className;
   return node;
 };
-const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: 0 };
+const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: 0, view: 'overview' };
 const editor = $('#editor');
 const form = $('#integration-form');
 const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -17,6 +17,9 @@ const defaults = {
 };
 // Integrations that sign in to a cloud account instead of a service address.
 const cloudKinds = ['emporia_vue', 'emporia_evse'];
+const EMPORIA_LABELS = {emporia_vue: 'Emporia Vue', emporia_evse: 'Emporia EV Charger'};
+const BANNER_LABELS = [['cpu', 'CPU usage'], ['ram', 'RAM used'], ['gpu', 'Intel iGPU']];
+const PALETTE = ['#a8b3ff', '#5ee08a', '#ffd54a', '#ff8a65', '#4dd0e1', '#f06292', '#aed581', '#ba68c8', '#fff176', '#7986cb'];
 const helpText = {
   unraid: 'Reads CPU, RAM, and Intel graphics metrics from the Unraid host collector. Mount its output at /host-stats.',
   emporia_vue: 'Reads whole-home power and circuit breakdown from the Emporia cloud with your Emporia account sign-in.',
@@ -137,7 +140,9 @@ function attention(service) {
 
 function card(service) {
   const result = service.snapshot;
-  const article = element('article', undefined, 'card' + (attention(service) ? ' attention' : ''));
+  // Downloads group: green everything while something is actively downloading.
+  const downloading = service.group === 'Downloads' && Number(result.metrics?.['Active downloads']) > 0;
+  const article = element('article', undefined, 'card' + (attention(service) ? ' attention' : '') + (downloading ? ' downloads-active' : ''));
   const top = element('div', undefined, 'card-head');
   if (defaults[service.kind] || cloudKinds.includes(service.kind)) {
     const icon = element('img', undefined, 'badge service-icon');
@@ -157,7 +162,7 @@ function card(service) {
     title.rel = 'noopener noreferrer';
   }
   top.append(title);
-  const status = {online:'Online', error:'Check setup', pending:'Checking', link:'Link'};
+  const status = {online:'Online', error:'Check setup', pending:'Checking'};
   top.append(element('span', status[result.status], 'status ' + result.status));
   article.append(top);
   if (result.error) article.append(element('p', result.error, 'card-error'));
@@ -375,17 +380,21 @@ form.onsubmit = async event => {
 };
 
 $('#add').onclick = () => edit();
-$('#manage').onclick = () => { state.manage = !state.manage; state.dashboardOrder = false; render(); };
+$('#manage').onclick = () => { state.manage = !state.manage; state.dashboardOrder = false; setView('overview'); };
 $('#filter').oninput = render;
 
 const settingsEditor = $('#settings-editor');
 const pollForm = $('#settings-form');
 const pollFields = $('#poll-fields');
+const historyFields = $('#history-fields');
+const bannerFields = $('#banner-fields');
 const settingsStatus = $('#settings-status');
 const saveSettings = $('#save-settings');
 
 $('#settings').onclick = async () => {
   pollFields.replaceChildren();
+  historyFields.replaceChildren();
+  bannerFields.replaceChildren();
   settingsStatus.textContent = 'Loading settings…';
   saveSettings.disabled = true;
   settingsEditor.showModal();
@@ -415,9 +424,21 @@ $('#settings').onclick = async () => {
     daysInput.value = data.history_days ?? '';
     daysInput.placeholder = `Default ${data.history.default_days}`;
     daysLabel.append(daysInput);
-    pollFields.append(daysLabel, element('p', data.history.error || (data.history.configured
+    historyFields.append(daysLabel);
+    $('#history-help').textContent = data.history.error || (data.history.configured
       ? data.history.connected ? 'Postgres history is connected.' : 'Postgres history is configured but not connected yet.'
-      : 'Set LABLOOM_PG_* environment variables on the container to store metric history in Postgres.'), 'field-help'));
+      : 'Set LABLOOM_PG_* environment variables on the container to store metric history in Postgres.');
+    const enabled = new Set(data.unraid_banner || []);
+    bannerFields.replaceChildren(...BANNER_LABELS.map(([name, label]) => {
+      const box = element('label', undefined, 'check');
+      const input = element('input');
+      input.type = 'checkbox';
+      input.name = 'unraid_banner';
+      input.value = name;
+      input.checked = enabled.has(name);
+      box.append(input, document.createTextNode(label));
+      return box;
+    }));
     settingsStatus.textContent = '';
     saveSettings.disabled = false;
   } catch (error) {
@@ -428,6 +449,15 @@ $('#close-settings').onclick = () => settingsEditor.close();
 $('#reset-polling').onclick = () => {
   for (const input of pollFields.querySelectorAll('input')) input.value = '';
 };
+$('#test-history').onclick = async () => {
+  settingsStatus.textContent = 'Testing the database connection…';
+  try {
+    const result = await api('test-history', {});
+    settingsStatus.textContent = result.error || 'Postgres history is connected.';
+  } catch (error) {
+    settingsStatus.textContent = error.message;
+  }
+};
 pollForm.onsubmit = async event => {
   event.preventDefault();
   if (saveSettings.disabled) return;
@@ -435,8 +465,8 @@ pollForm.onsubmit = async event => {
   settingsStatus.textContent = 'Saving settings…';
   const submitted = [...new FormData(pollForm)];
   const intervals = Object.fromEntries(submitted
-    .filter(([key, value]) => key !== 'history_days' && value !== '').map(([kind, value]) => [kind, Number(value)]));
-  const payload = {poll_intervals: intervals};
+    .filter(([key, value]) => !['history_days', 'unraid_banner'].includes(key) && value !== '').map(([kind, value]) => [kind, Number(value)]));
+  const payload = {poll_intervals: intervals, unraid_banner: submitted.filter(([key]) => key === 'unraid_banner').map(([, value]) => value)};
   const days = submitted.find(([key]) => key === 'history_days')?.[1];
   if (days) payload.history_days = Number(days);
   try {
@@ -485,6 +515,10 @@ async function refresh(force = false) {
     state.options = data.options;
     state.services = data.services;
     state.historyEnabled = !!data.history_enabled;
+    pushUnraid(data.unraid_graphs);
+    const emporiaReady = data.services.some(item => item.kind in EMPORIA_LABELS);
+    $('#tabs').hidden = !emporiaReady;
+    if (!emporiaReady && state.view === 'emporia') setView('overview');
     if (force || !unchanged) render();
     loadSeries(force);
   } catch (error) {
@@ -507,8 +541,10 @@ async function showSession() {
   const session = await api('session');
   state.session = session.authenticated;
   state.passwordless = session.passwordless;
+  if (!state.session && state.view !== 'overview') setView('overview');
   $('#auth').hidden = state.session;
   $('#dashboard').hidden = !state.session;
+  $('#emporia-view').hidden = state.session && state.view !== 'emporia';
   $('#actions').hidden = !state.session;
   $('#auth-title').textContent = session.configured ? 'Sign in to LabLoom' : 'Set up LabLoom';
   $('#auth-submit').textContent = session.configured ? 'Sign in' : 'Set password';
@@ -555,6 +591,328 @@ $('#password-form').onsubmit = async event => {
     $('#password-error').textContent = error.message;
   }
 };
+// ---- View tabs ----
+function setView(view) {
+  state.view = view;
+  const overview = view === 'overview';
+  $('#dashboard').hidden = !overview || !state.session;
+  $('#emporia-view').hidden = overview || !state.session;
+  $('#tab-overview').classList.toggle('active', overview);
+  $('#tab-emporia').classList.toggle('active', !overview);
+  render();
+  if (!overview) loadEmporia();
+}
+$('#tab-overview').onclick = () => setView('overview');
+$('#tab-emporia').onclick = () => setView('emporia');
+
+// ---- Unraid banner: live 60-second graphs kept in the browser ----
+const unraidBuffers = {};
+function pushUnraid(graphs) {
+  graphs = graphs || {};
+  const now = Date.now();
+  for (const name of Object.keys(unraidBuffers)) if (!(name in graphs)) unraidBuffers[name] = [];
+  for (const [name, value] of Object.entries(graphs)) {
+    const buffer = unraidBuffers[name] || (unraidBuffers[name] = []);
+    buffer.push([now, value]);
+    while (buffer.length && now - buffer[0][0] > 60_000) buffer.shift();
+  }
+  renderBanner();
+}
+
+function bannerGraph(points) {
+  const width = 220, height = 34;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('class', 'banner-graph');
+  if (points.length < 2) return svg;
+  const now = points[points.length - 1][0];
+  const coords = points.map(([stamp, value]) =>
+    `${(width - ((now - stamp) / 60_000) * width).toFixed(1)},${(height - 2 - (Math.min(100, Math.max(0, value)) / 100) * (height - 4)).toFixed(1)}`);
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  line.setAttribute('points', coords.join(' '));
+  svg.append(line);
+  return svg;
+}
+
+function renderBanner() {
+  const host = $('#unraid-banner');
+  const cells = BANNER_LABELS.filter(([name]) => (unraidBuffers[name] || []).length > 1);
+  host.hidden = !cells.length;
+  document.body.classList.toggle('banner-visible', !!cells.length);
+  host.replaceChildren(...cells.map(([name, label]) => {
+    const buffer = unraidBuffers[name];
+    const cell = element('div', undefined, 'banner-cell');
+    cell.append(element('span', label, 'banner-label'));
+    cell.append(bannerGraph(buffer));
+    cell.append(element('span', buffer[buffer.length - 1][1].toFixed(1) + '%', 'banner-value'));
+    return cell;
+  }));
+}
+
+// ---- Emporia history viewer, mirroring the Emporia app's day/week/month/year views ----
+const emporia = { kind: '', preset: 'today', drill: null, devices: [], device: '', series: [], error: '', busy: false };
+
+function emporiaRanges() {
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const week = new Date(midnight);
+  week.setDate(midnight.getDate() - midnight.getDay());
+  return {
+    today: ['HOURS', midnight.getTime()],
+    week: ['DAYS', week.getTime()],
+    month: ['DAYS', new Date(now.getFullYear(), now.getMonth(), 1).getTime()],
+    year: ['MONTHS', new Date(now.getFullYear(), 0, 1).getTime()],
+  };
+}
+
+function emporiaWindow() {
+  const [resolution, start] = emporia.drill || emporiaRanges()[emporia.preset];
+  return {resolution, start, end: Date.now() + 60_000};
+}
+
+async function loadEmporia() {
+  const kinds = [...new Set(state.services.map(item => item.kind).filter(kind => kind in EMPORIA_LABELS))];
+  if (!kinds.length || emporia.busy) return;
+  if (!kinds.includes(emporia.kind)) emporia.kind = kinds[0];
+  emporia.busy = true;
+  try {
+    const {resolution, start, end} = emporiaWindow();
+    const params = new URLSearchParams({kind: emporia.kind, resolution,
+      start: new Date(start).toISOString(), end: new Date(end).toISOString()});
+    if (emporia.device) params.set('device_id', emporia.device);
+    const data = await api('emporia/history?' + params.toString());
+    if (data.error) {
+      emporia.error = data.error;
+      emporia.devices = [];
+      emporia.series = [];
+    } else {
+      emporia.error = '';
+      emporia.devices = data.devices || [];
+      emporia.series = data.series || [];
+      if (!emporia.device && emporia.devices.length) emporia.device = emporia.devices[0].device_id;
+    }
+  } catch (error) {
+    emporia.error = error.message;
+  } finally {
+    emporia.busy = false;
+  }
+  renderEmporia();
+}
+
+function emporiaBuckets() {
+  const buckets = new Map();
+  for (const series of emporia.series) {
+    for (const point of series.points || []) {
+      const stamp = Date.parse(point.start);
+      if (!Number.isFinite(stamp)) continue;
+      const bucket = buckets.get(stamp) || {stamp, total: 0, parts: new Map()};
+      const kwh = typeof point.kwh === 'number' ? point.kwh : 0;
+      const name = series.name || 'Energy';
+      bucket.parts.set(name, (bucket.parts.get(name) || 0) + kwh);
+      bucket.total += kwh;
+      buckets.set(stamp, bucket);
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.stamp - b.stamp);
+}
+
+function emporiaCircuitTotals() {
+  const totals = new Map();
+  for (const series of emporia.series) {
+    const name = series.name || 'Energy';
+    totals.set(name, (totals.get(name) || 0) + (series.points || [])
+      .reduce((sum, point) => sum + (typeof point.kwh === 'number' ? point.kwh : 0), 0));
+  }
+  return [...totals.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+function emporiaDrill(stamp) {
+  const date = new Date(stamp);
+  const resolution = emporiaWindow().resolution;
+  if (resolution === 'DAYS') emporia.drill = {resolution: 'HOURS', start: new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()};
+  else if (resolution === 'MONTHS') emporia.drill = {resolution: 'DAYS', start: new Date(date.getFullYear(), date.getMonth(), 1).getTime()};
+  else return;
+  loadEmporia();
+}
+
+function emporiaBarLabel(stamp, resolution) {
+  const date = new Date(stamp);
+  if (resolution === 'HOURS') {
+    const hour = date.getHours();
+    return hour % 12 === 0 ? (hour === 0 ? '12a' : '12p') : `${hour % 12}${hour < 12 ? 'a' : 'p'}`;
+  }
+  return date.toLocaleDateString(undefined, resolution === 'MONTHS' ? {month: 'short'} : {month: 'short', day: 'numeric'});
+}
+
+function emporiaChart(buckets, resolution) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 960 300');
+  svg.setAttribute('class', 'emporia-svg');
+  svg.setAttribute('role', 'img');
+  const order = emporiaCircuitTotals();
+  const names = order.slice(0, 12).map(([name]) => name);
+  const colors = new Map(names.map((name, index) => [name, PALETTE[index % PALETTE.length]]));
+  colors.set('Other', '#5a6178');
+  const max = Math.max(...buckets.map(bucket => bucket.total), 0.001);
+  const left = 52, right = 8, top = 16, bottom = 34;
+  const plotW = 960 - left - right, plotH = 300 - top - bottom;
+  const ns = 'http://www.w3.org/2000/svg';
+  for (const fraction of [0, 0.5, 1]) {
+    const y = top + plotH - fraction * plotH;
+    const grid = document.createElementNS(ns, 'line');
+    grid.setAttribute('x1', left); grid.setAttribute('x2', 960 - right);
+    grid.setAttribute('y1', y); grid.setAttribute('y2', y);
+    grid.setAttribute('class', 'emporia-grid');
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', left - 6); label.setAttribute('y', y + 4);
+    label.setAttribute('text-anchor', 'end');
+    label.setAttribute('class', 'emporia-axis');
+    const value = max * fraction;
+    label.textContent = value >= 100 ? Math.round(value) : value.toFixed(1);
+    svg.append(grid, label);
+  }
+  const step = plotW / buckets.length;
+  const barW = Math.min(step * 0.72, 46);
+  const labelEvery = Math.ceil(buckets.length / 12);
+  buckets.forEach((bucket, index) => {
+    const x = left + index * step + (step - barW) / 2;
+    let y = top + plotH;
+    let other = 0;
+    const stack = [];
+    for (const [name, kwh] of bucket.parts) {
+      if (colors.has(name) && name !== 'Other') stack.push([name, kwh]);
+      else other += kwh;
+    }
+    stack.sort((a, b) => b[1] - a[1]);
+    if (other > 0) stack.push(['Other', other]);
+    for (const [name, kwh] of stack) {
+      const height = (kwh / max) * plotH;
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', x); rect.setAttribute('width', barW);
+      rect.setAttribute('y', y - height); rect.setAttribute('height', Math.max(height, 0.5));
+      rect.setAttribute('fill', colors.get(name) || '#5a6178');
+      svg.append(rect);
+      y -= height;
+    }
+    const hit = document.createElementNS(ns, 'rect');
+    hit.setAttribute('x', left + index * step); hit.setAttribute('width', step);
+    hit.setAttribute('y', top); hit.setAttribute('height', plotH);
+    hit.setAttribute('class', 'emporia-hit');
+    const title = document.createElementNS(ns, 'title');
+    const lines = [`${emporiaBarLabel(bucket.stamp, resolution)} · ${bucket.total.toFixed(2)} kWh`];
+    for (const [name, kwh] of [...bucket.parts].sort((a, b) => b[1] - a[1])) lines.push(`${name}: ${kwh.toFixed(2)} kWh`);
+    title.textContent = lines.join('\n');
+    hit.append(title);
+    if (resolution === 'DAYS' || resolution === 'MONTHS') {
+      hit.setAttribute('class', 'emporia-hit drill');
+      hit.addEventListener('click', () => emporiaDrill(bucket.stamp));
+    }
+    svg.append(hit);
+    if (index % labelEvery === 0) {
+      const label = document.createElementNS(ns, 'text');
+      label.setAttribute('x', left + index * step + step / 2); label.setAttribute('y', 300 - 12);
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('class', 'emporia-axis');
+      label.textContent = emporiaBarLabel(bucket.stamp, resolution);
+      svg.append(label);
+    }
+  });
+  return svg;
+}
+
+function renderEmporia() {
+  const kinds = [...new Set(state.services.map(item => item.kind).filter(kind => kind in EMPORIA_LABELS))];
+  if (!kinds.length) return;
+  if (!kinds.includes(emporia.kind)) emporia.kind = kinds[0];
+  const kindField = $('#emporia-kind-field');
+  kindField.hidden = kinds.length < 2;
+  const kindSelect = $('#emporia-kind');
+  kindSelect.replaceChildren(...kinds.map(kind => {
+    const option = element('option', EMPORIA_LABELS[kind]);
+    option.value = kind;
+    return option;
+  }));
+  kindSelect.value = emporia.kind;
+  const deviceField = $('#emporia-device-field');
+  deviceField.hidden = emporia.devices.length < 2;
+  const deviceSelect = $('#emporia-device');
+  deviceSelect.replaceChildren(...emporia.devices.map(device => {
+    const option = element('option', device.name || device.device_id);
+    option.value = device.device_id;
+    return option;
+  }));
+  if (emporia.device) deviceSelect.value = emporia.device;
+  const ranges = $('#emporia-range');
+  ranges.replaceChildren(...[['today', 'Today'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([id, label]) => {
+    const node = button(label, () => {
+      emporia.preset = id;
+      emporia.drill = null;
+      loadEmporia();
+    });
+    node.classList.toggle('active', !emporia.drill && emporia.preset === id);
+    return node;
+  }));
+  const summary = $('#emporia-summary');
+  summary.replaceChildren();
+  const chart = $('#emporia-chart');
+  const circuits = $('#emporia-circuits');
+  circuits.replaceChildren();
+  if (emporia.error) {
+    summary.textContent = emporia.error;
+    chart.replaceChildren();
+    return;
+  }
+  const buckets = emporiaBuckets();
+  const totals = emporiaCircuitTotals();
+  const total = totals.reduce((sum, [, kwh]) => sum + kwh, 0);
+  const {resolution} = emporiaWindow();
+  if (emporia.drill) {
+    const date = new Date(emporia.drill.start);
+    summary.append(document.createTextNode(resolution === 'HOURS'
+      ? `Hourly detail for ${date.toLocaleDateString(undefined, {weekday: 'short', month: 'short', day: 'numeric'})} · ` : ''));
+    if (resolution === 'DAYS') summary.append(document.createTextNode(`${date.toLocaleDateString(undefined, {month: 'long', year: 'numeric'})} · `));
+    const back = button('Back', () => {
+      emporia.drill = null;
+      loadEmporia();
+    });
+    summary.append(back);
+  } else if (buckets.length) {
+    summary.textContent = totals.length > 1
+      ? `${total.toFixed(1)} kWh · ${Math.min(totals.length, 12)}${totals.length > 12 ? '+' : ''} circuits`
+      : `${total.toFixed(1)} kWh`;
+  }
+  chart.replaceChildren(...(buckets.length ? [emporiaChart(buckets, resolution)] : [element('p', emporia.busy ? 'Loading…' : 'No usage data for this window.', 'field-help')]));
+  if (totals.length > 1) {
+    const list = element('div', undefined, 'circuit-list');
+    for (const [name, kwh] of totals) {
+      const row = element('div', undefined, 'circuit-row');
+      row.append(element('span', name, 'circuit-name'));
+      const bar = element('span', undefined, 'circuit-bar');
+      const fill = element('span', undefined, 'circuit-fill');
+      fill.style.width = `${total > 0 ? (kwh / total) * 100 : 0}%`;
+      bar.append(fill);
+      row.append(bar, element('span', `${kwh.toFixed(1)} kWh · ${total > 0 ? ((kwh / total) * 100).toFixed(0) : 0}%`, 'circuit-total'));
+      list.append(row);
+    }
+    circuits.append(list);
+  }
+}
+$('#emporia-kind').onchange = event => {
+  emporia.kind = event.target.value;
+  emporia.device = '';
+  emporia.drill = null;
+  loadEmporia();
+};
+$('#emporia-device').onchange = event => {
+  emporia.device = event.target.value;
+  emporia.drill = null;
+  loadEmporia();
+};
+
 loadVersion();
 showSession().catch(error => { $('#notice').textContent = error.message; });
 setInterval(refresh, 2000);
+setInterval(() => {
+  if (state.view === 'emporia' && state.session && !$('#emporia-view').hidden) loadEmporia();
+}, 30_000);

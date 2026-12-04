@@ -15,11 +15,12 @@ import signal
 import ssl
 import time
 
+import emporia_history
 import history
 from adapters import CATALOG, EMPORIA
-from metrics import METRICS, OPTIONS, collect_metrics, selected
+from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
 
-VERSION = '1.21'
+VERSION = '1.22'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -34,6 +35,7 @@ CACHE = {}
 STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_intervals': {}}
 POLL_DEFAULTS = {kind: {'unraid': 2, 'unifi': 4}.get(kind, 20) for kind in CATALOG}
 POLL_MIN, POLL_MAX = 2, 3600
+BANNER_METRICS = ('cpu', 'ram', 'gpu')
 
 
 def clean_poll_intervals(intervals):
@@ -109,6 +111,12 @@ def clean(data, old=None):
     return record
 
 
+def clean_banner_metrics(value):
+    if not isinstance(value, list) or any(item not in BANNER_METRICS for item in value):
+        raise ValueError('Choose Unraid banner graphs from CPU, RAM, and GPU.')
+    return list(dict.fromkeys(value))
+
+
 def clean_history_days(value):
     if type(value) is not int or not history.MIN_DAYS <= value <= history.MAX_DAYS:
         raise ValueError(f'History retention must be between {history.MIN_DAYS} and {history.MAX_DAYS} days.')
@@ -156,8 +164,7 @@ def schedule():
         now = time.time()
         intervals = STATE.get('poll_intervals', {})
         for record in STATE['services']:
-            if record['kind'] == 'link' and not selected(record):
-                CACHE[record['id']] = {'status': 'link'}
+            if record['kind'] == 'link':  # retired integration; stop polling leftovers from old state files
                 continue
             cached = CACHE.get(record['id'], {})
             interval = intervals.get(record['kind'], POLL_DEFAULTS[record['kind']])
@@ -216,15 +223,20 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 overrides = STATE.get('poll_intervals', {}).copy()
                 days = STATE.get('history_days', history.DEFAULT_DAYS)
+                banner = STATE.get('unraid_banner', list(BANNER_METRICS))
             return self.respond(200, {'poll_intervals': overrides, 'defaults': POLL_DEFAULTS,
                                       'min': POLL_MIN, 'max': POLL_MAX,
-                                      'history_days': days, 'history': history.status()})
+                                      'history_days': days, 'history': history.status(),
+                                      'unraid_banner': banner})
         if path == '/api/dashboard':
             schedule()
             with LOCK:
-                services = [service_view(item) for item in STATE['services']]
+                services = [service_view(item) for item in STATE['services'] if item['kind'] != 'link']
+                banner = STATE.get('unraid_banner', list(BANNER_METRICS))
+            graphs = unraid_numeric() if banner else {}
             return self.respond(200, {'services': services, 'catalog': CATALOG, 'metrics': METRICS,
-                                      'options': OPTIONS, 'history_enabled': history.enabled()})
+                                      'options': OPTIONS, 'history_enabled': history.enabled(),
+                                      'unraid_graphs': {name: value for name, value in graphs.items() if name in banner}})
         if path == '/api/history':
             params = parse_qs(urlsplit(self.path).query)
             service_id = (params.get('id') or [''])[0]
@@ -241,6 +253,24 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as error:
                 return self.respond(200, {'enabled': True, 'series': {}, 'error': str(error)})
             return self.respond(200, {'enabled': history.enabled(), 'series': samples})
+        if path == '/api/emporia/history':
+            params = parse_qs(urlsplit(self.path).query)
+            with LOCK:
+                services = [item for item in STATE['services'] if item['kind'] in EMPORIA]
+            wanted = (params.get('kind') or ['emporia_vue'])[0]
+            services = [item for item in services if item['kind'] == wanted]
+            try:
+                payload = emporia_history.history(
+                    services,
+                    wanted,
+                    (params.get('device_id') or [''])[0],
+                    (params.get('resolution') or ['HOURS'])[0],
+                    (params.get('start') or [''])[0][:40],
+                    (params.get('end') or [''])[0][:40],
+                )
+            except ValueError as error:
+                return self.respond(200, {'error': str(error)})
+            return self.respond(200, payload)
         self.respond(404, {'error': 'Page not found.'})
 
     def authenticated(self):
@@ -288,9 +318,17 @@ class Handler(BaseHTTPRequestHandler):
             changes = {'poll_intervals': intervals}
             if 'history_days' in data:
                 changes['history_days'] = clean_history_days(data['history_days'])
+            if 'unraid_banner' in data:
+                changes['unraid_banner'] = clean_banner_metrics(data['unraid_banner'])
             with LOCK:
                 save(changes)
             return self.respond(200, changes)
+        if path == '/api/test-history':
+            try:
+                history.ping()
+            except history.HistoryError as error:
+                return self.respond(200, {'error': str(error)})
+            return self.respond(200, {'ok': True})
         if path == '/api/logout':
             SESSIONS.pop(self.token(), None)
             return self.respond(200, {}, headers={'Set-Cookie': 'labloom=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict'})
