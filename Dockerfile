@@ -4,7 +4,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY server.py adapters.py metrics.py emporia.py history.py ./
+COPY *.py ./
 COPY static ./static
 COPY assets/labloom-icon.png ./assets/labloom-icon.png
 RUN mkdir /data && chown 1000:1000 /data
