@@ -4,13 +4,14 @@ from hashlib import pbkdf2_hmac
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from urllib.parse import urlsplit
 import hmac
 import json
 import os
 import re
 import secrets
+import signal
 import ssl
 import time
 
@@ -324,4 +325,17 @@ if __name__ == '__main__':
         STATE.update(json.loads((DATA / 'dashboard.json').read_text()))
     port = int(os.getenv('PORT', '8080'))
     print(f'LabLoom listening on port {port}', flush=True)
-    ThreadingHTTPServer((os.getenv('LABLOOM_BIND', '0.0.0.0'), port), Handler).serve_forever()
+    server = ThreadingHTTPServer((os.getenv('LABLOOM_BIND', '0.0.0.0'), port), Handler)
+
+    # The kernel ignores default-action signals for PID 1, so without a handler
+    # docker stop would only kill the container after the SIGKILL grace period.
+    def request_shutdown(*_):
+        Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, request_shutdown)
+    signal.signal(signal.SIGINT, request_shutdown)
+    try:
+        server.serve_forever()
+    finally:
+        print('LabLoom shutting down', flush=True)
+        WORKERS.shutdown(wait=False, cancel_futures=True)
