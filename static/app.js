@@ -15,6 +15,13 @@ const defaults = {
   qbittorrent: ['http', 8080], radarr: ['http', 7878], sabnzbd: ['http', 8080], slskd: ['http', 5030],
   sonarr: ['http', 8989], unifi: ['https', 443]
 };
+// Integrations that sign in to a cloud account instead of a service address.
+const cloudKinds = ['emporia_vue', 'emporia_evse'];
+const helpText = {
+  unraid: 'Reads CPU, RAM, and Intel graphics metrics from the Unraid host collector. Mount its output at /host-stats.',
+  emporia_vue: 'Reads whole-home power and circuit breakdown from the Emporia cloud with your Emporia account sign-in.',
+  emporia_evse: 'Reads charger status and charging sessions from the Emporia cloud with your Emporia account sign-in.'
+};
 
 function suggestedAddress(kind) {
   const endpoint = defaults[kind];
@@ -115,10 +122,10 @@ function card(service) {
   const result = service.snapshot;
   const article = element('article', undefined, 'card' + (attention(service) ? ' attention' : ''));
   const top = element('div', undefined, 'card-head');
-  if (defaults[service.kind]) {
+  if (defaults[service.kind] || cloudKinds.includes(service.kind)) {
     const icon = element('img', undefined, 'badge service-icon');
     icon.alt = '';
-    const vector = ['jellyfin', 'sabnzbd'].includes(service.kind);
+    const vector = ['jellyfin', 'sabnzbd', ...cloudKinds].includes(service.kind);
     icon.src = '/icons/' + service.kind + (vector ? '.svg' : '.png');
     top.append(icon);
   } else {
@@ -215,16 +222,17 @@ function fields() {
   form.elements.group.placeholder = group;
   const suggestion = suggestedAddress(kind);
   const address = form.elements.url;
-  const localHost = kind === 'unraid';
+  const localHost = kind === 'unraid' || cloudKinds.includes(kind);
   address.required = !localHost;
   address.disabled = localHost;
   $('#address-field').hidden = localHost;
   $('#tls-field').hidden = localHost;
-  $('#host-help').hidden = !localHost;
+  $('#host-help').textContent = helpText[kind] || '';
+  $('#host-help').hidden = !helpText[kind];
   if (!editing && (!address.value.trim() || address.value === previousSuggestion)) address.value = suggestion;
   address.placeholder = suggestion || 'https://example.com';
   previousSuggestion = suggestion;
-  const labels = {key:'API key or token', username:'Username', password:'Password',
+  const labels = {key:'API key or token', username:'Username', password:'Password', email:'Emporia account email',
     site_id:'UniFi site ID (optional)', device_id:'Gateway device ID (optional)'};
   $('#credentials').replaceChildren(...credentials.map(field => {
     const label = element('label', labels[field]);
@@ -305,7 +313,7 @@ function values() {
   if (editing) {
     data.id = editing.id;
     if (editing.kind === data.kind) {
-      for (const key of ['key','username','password','local_username','local_password']) if (!data[key]) delete data[key];
+      for (const key of ['key','username','password','email','local_username','local_password']) if (!data[key]) delete data[key];
     }
   }
   return data;

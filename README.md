@@ -23,6 +23,8 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Immich | API key with permissions for the selected metrics | Counts, storage, jobs and usage |
 | UniFi | Local Network API key; optional local view-only account for WAN health | Devices, gateway health, connected clients and available WAN telemetry |
 | APC UPS | Reachable apcupsd NIS, e.g. `tcp://192.168.1.10:3551` | Power, charge, estimated runtime, load, voltage and event details |
+| Emporia Vue | Emporia account email and password | Whole-home power, circuit breakdown, monitor connection |
+| Emporia EV Charger | Emporia account email and password | Charger status, charge rate, current session, charging power |
 | Unraid Host | Read-only host collector mount | Host CPU, RAM, and Intel iGPU engine usage |
 | Website link | HTTP(S) URL | Clickable link and optional HTTP status, latency and timestamp |
 
@@ -35,6 +37,12 @@ On your UDM Pro Max, use a local Network Integration key from **UniFi Network â†
 ### APC Smart-UPS
 
 Connect the UPS over USB to a machine running apcupsd, then point LabLoom at that machine's NIS endpoint. The SmartConnect Ethernet port serves APC's cloud platform. Local network monitoring through a separate management card would require its own adapter. This integration has not yet been verified with the user's physical UPS.
+
+### Emporia Vue and EV Charger
+
+Emporia does not offer an API-key program, so LabLoom signs in to the Emporia cloud with your account email and password using the same AWS Cognito flow as the Emporia app and its official MCP server. Add one **Emporia Vue** integration for the energy monitor and one **Emporia EV Charger** integration for the charger; both can use the same account credentials, stored like other integration secrets in the local state file. LabLoom finds each device automatically and reports an error asking for a serial when the account has more than one monitor or charger; the optional serial field picks one explicitly.
+
+The Vue card shows whole-home power plus a per-circuit breakdown using the channel names from your Emporia app, and the charger card shows live status, configured charge rate, session energy/duration/cost, and charging power. Readings come from the Emporia cloud at the integration's polling interval (20 seconds by default), so compare against the Emporia app rather than treating LabLoom as a metering-grade source.
 
 ### Unraid host CPU, RAM, and Intel iGPU
 

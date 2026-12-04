@@ -15,7 +15,7 @@ import signal
 import ssl
 import time
 
-from adapters import CATALOG
+from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected
 
 VERSION = '1.14'
@@ -69,7 +69,7 @@ def clean(data, old=None):
     url = str(data.get('url', '')).strip().rstrip('/')
     parsed = urlsplit(url)
     schemes = ('tcp',) if kind == 'apcups' else ('http', 'https')
-    if kind == 'unraid':
+    if kind == 'unraid' or kind in EMPORIA:
         url = ''
     elif parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('Enter a base URL using ' + ' or '.join(schemes) + ' without embedded credentials.')
@@ -100,9 +100,11 @@ def clean(data, old=None):
         record['metrics'] = list(dict.fromkeys(fields_requested))
     if 'key' in fields and not record['key']:
         raise ValueError('Enter an API key or token.')
+    if kind in EMPORIA and (not record['email'] or not record['password']):
+        raise ValueError('Enter the email and password for your Emporia account.')
     for field in ('site_id', 'device_id'):
         if record.get(field) and not re.fullmatch(r'[a-zA-Z0-9-]{1,80}', record[field]):
-            raise ValueError('Enter a valid UniFi ID.')
+            raise ValueError('Enter a valid UniFi ID.' if kind == 'unifi' else 'Enter a valid device serial.')
     return record
 
 

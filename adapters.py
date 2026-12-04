@@ -21,9 +21,15 @@ CATALOG = {
     'immich': ('Immich', 'Media', ['key']),
     'unifi': ('UniFi WAN', 'Infrastructure', ['key', 'site_id', 'device_id']),
     'apcups': ('APC UPS', 'Infrastructure', []),
+    'emporia_vue': ('Emporia Vue', 'Infrastructure', ['email', 'password']),
+    'emporia_evse': ('Emporia EV Charger', 'Infrastructure', ['email', 'password']),
     'unraid': ('Unraid Host', 'Infrastructure', []),
     'link': ('Website link', 'Links', []),
 }
+
+
+# Emporia integrations sign in with an account instead of a service address.
+EMPORIA = ('emporia_vue', 'emporia_evse')
 
 
 def traffic(value):

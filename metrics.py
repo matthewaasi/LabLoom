@@ -9,7 +9,8 @@ from time import time
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree
 
-from adapters import Client, ServiceError, apcups, traffic
+import emporia
+from adapters import EMPORIA, Client, ServiceError, apcups, traffic
 
 
 # Stable identifiers are persisted. A leading asterisk marks a default.
@@ -45,6 +46,8 @@ SPEC = {
                'on_battery:Time on battery|last_transfer:Last transfer reason|transfers:Transfers since daemon start|self_test:Last self-test'),
     'unraid': ('*cpu:CPU usage|*ram:RAM used|*ram_available:RAM available|*video:Intel iGPU Video|*render:Intel iGPU Render/3D|'
                'ram_total:RAM total|copy:Intel iGPU Copy|enhance:Intel iGPU Video Enhance|system_age:CPU / RAM sample age|gpu_age:iGPU sample age'),
+    'emporia_vue': ('*power:Whole-home power|*circuits:Circuit breakdown|*connection:Monitor connection'),
+    'emporia_evse': ('*status:Charger status|*rate:Charge rate|*session:Current session|*power:Charging power'),
     'link': 'check:HTTP status|latency:HTTP response time|checked:Last HTTP check',
 }
 METRICS = {
@@ -61,6 +64,8 @@ OPTIONS = {
               ('local_password', 'UniFi local password (optional)')],
     'jellyfin': [('viewer_details', 'Include viewer and device names')],
     'plex': [('viewer_details', 'Include viewer and device names')],
+    'emporia_vue': [('device_id', 'Vue serial (optional)')],
+    'emporia_evse': [('device_id', 'Charger serial (optional)')],
 }
 
 
@@ -93,6 +98,12 @@ def pct(value, factor=1):
 
 def rate(value):
     return traffic(value) if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
+
+
+def watts(value):
+    if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return f'{value / 1000:,.2f} kW' if value >= 1000 else f'{value:,.0f} W'
 
 
 def torrent_rates(down, up, units):
@@ -666,6 +677,106 @@ def unifi(config, r):
     r.source(('loss',), wan_activity, activity_summary)
 
 
+class EmporiaReader(Reader):
+    """Reads the Emporia cloud with account sign-in tokens instead of a service URL."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.credentials = (config.get('email', ''), config.get('password', ''))
+
+    def get(self, path, params=None, *, legacy=False):
+        return emporia.request(path, params, email=self.credentials[0], password=self.credentials[1], legacy=legacy)
+
+
+def emporia_device(r, device_type, serial, label):
+    devices = r.get('/v1/customers/devices').get('devices', [])
+    matches = [item for item in devices if item.get('device_type') == device_type]
+    if serial:
+        chosen = next((item for item in matches if item.get('device_id') == serial), None)
+        if chosen is None:
+            raise ValueError(f'No Emporia {label} with serial {serial} on this account.')
+        return chosen
+    if len(matches) == 1:
+        return matches[0]
+    raise ValueError(f'{len(matches)} Emporia {label}s found. Enter a device serial to choose one.')
+
+
+def emporia_usage(r, gid):
+    # The legacy usage endpoint reports every channel of a monitor or charger in one call;
+    # per-second kilowatt-hours convert directly to watts.
+    instant = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    return r.get('/AppAPI', {'apiMethod': 'getDeviceListUsages', 'deviceGids': str(gid), 'instant': instant,
+                             'scale': '1S', 'energyUnit': 'KilowattHours'}, legacy=True)
+
+
+def emporia_channels(data, gid):
+    for item in data.get('deviceListUsages', {}).get('devices', []):
+        if str(item.get('deviceGid')) == str(gid):
+            return item.get('channelUsages') or []
+    return []
+
+
+def emporia_main_watts(channels):
+    total = next((entry.get('usage') for entry in channels if str(entry.get('name', '')).lower() == 'main'), None)
+    return watts(total * 3600) if isinstance(total, (int, float)) else None
+
+
+def emporia_vue(config, r):
+    device = emporia_device(r, 'MONITOR', config.get('device_id'), 'Vue monitor')
+    gid, serial = device['device_gid'], device['device_id']
+
+    def connection(data):
+        monitor = next((item for item in data.get('monitors', []) if item.get('device_id') == serial), None)
+        if monitor is None:
+            return {'connection': 'Not reported'}
+        return {'connection': 'Online' if monitor.get('connected') is True else 'Offline'}
+    r.source(('connection',), lambda: r.get('/v1/customers/devices/status'), connection)
+
+    def usage_summary(data):
+        channels = emporia_channels(data, gid)
+        rows = []
+        for entry in sorted(channels, key=lambda item: -(item.get('usage') or 0)):
+            name = str(entry.get('name') or f"Circuit {entry.get('channelNum')}")
+            power = watts((entry.get('usage') or 0) * 3600) if isinstance(entry.get('usage'), (int, float)) else None
+            if name.lower() != 'main' and power:
+                rows.append(details(name, power))
+        return {'power': emporia_main_watts(channels), 'circuits': rows}
+    r.source(('power', 'circuits'), lambda: emporia_usage(r, gid), usage_summary)
+
+
+def emporia_evse(config, r):
+    device = emporia_device(r, 'EV_CHARGER', config.get('device_id'), 'EV charger')
+    gid, serial = device['device_gid'], device['device_id']
+
+    def status(data):
+        charger = next((item for item in data.get('evses', []) if item.get('device_id') == serial), None)
+        if charger is None:
+            return {'status': 'Not reported'}
+        if charger.get('connected') is not True:
+            return {'status': 'Offline'}
+        limit, maximum = charger.get('charging_rate'), charger.get('max_charging_rate')
+        amps = f'{limit:g} A' if isinstance(limit, (int, float)) else None
+        ceiling = f' of {maximum:g} A max' if isinstance(maximum, (int, float)) and amps else ''
+        return {'status': str(charger.get('charger_status') or '').replace('_', ' ').title() or None,
+                'rate': details(amps + ceiling) if amps else None}
+    r.source(('status', 'rate'), lambda: r.get('/v1/customers/devices/status'), status)
+
+    def session(data):
+        if data.get('session_active') is not True:
+            return {'session': 'No active session'}
+        delivered, minutes = data.get('energy_delivered'), data.get('active_charging_minutes')
+        cost = data.get('cost')
+        parts = [f'{delivered:,.1f} kWh' if isinstance(delivered, (int, float)) else None,
+                 duration(minutes * 60) if isinstance(minutes, (int, float)) else None,
+                 f'${cost:,.2f}' if isinstance(cost, (int, float)) else None]
+        return {'session': details(*parts) or 'Session active'}
+    r.source(('session',), lambda: r.get('/v1/customers/evse/control', {'device_id': serial}), session)
+
+    def power_summary(data):
+        return {'power': emporia_main_watts(emporia_channels(data, gid))}
+    r.source(('power',), lambda: emporia_usage(r, gid), power_summary)
+
+
 def website(config, ids):
     if not ids:
         return {}
@@ -738,7 +849,8 @@ def unraid_host():
 
 
 READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
-           'jellyfin': jellyfin, 'plex': plex, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi}
+           'jellyfin': jellyfin, 'plex': plex, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi,
+           'emporia_vue': emporia_vue, 'emporia_evse': emporia_evse}
 
 
 def collect_metrics(config):
@@ -754,7 +866,7 @@ def collect_metrics(config):
     elif kind == 'unraid':
         values = unraid_host()
     else:
-        reader = Reader(config)
+        reader = EmporiaReader(config) if kind in EMPORIA else Reader(config)
         READERS[kind](config, reader)
         if not reader.successes and reader.failures:
             raise reader.failures[0]
