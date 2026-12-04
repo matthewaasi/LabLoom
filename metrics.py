@@ -279,8 +279,8 @@ def qbittorrent(config, r):
         body = urlencode({'username': config.get('username', ''), 'password': config.get('password', '')})
         result = r.get(base + '/auth/login', method='POST', body=body, raw=True,
                        headers=headers | {'Content-Type': 'application/x-www-form-urlencoded'})
-        if result.strip() != b'Ok.':
-            raise ValueError('qBittorrent login failed.')
+        if result.strip() not in (b'', b'Ok.'):
+            raise ValueError('qBittorrent login failed. Check the WebUI username and password.')
 
     category = config.get('category', '')
     units = config.get('rate_unit')

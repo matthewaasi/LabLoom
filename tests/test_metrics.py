@@ -95,6 +95,17 @@ class MetricsTests(unittest.TestCase):
             deluge, _ = collect_metrics({'kind': 'deluge', 'url': 'http://lab.test', 'metrics': ['rates']})
         self.assertEqual(deluge, {'Download / upload rates': '↓ 8.00 Mbps · ↑ 0.00 Mbps'})
 
+    def test_qbittorrent_accepts_both_login_shapes(self):
+        for reply in (b'Ok.', b''):  # pre-5.2 replies 200 "Ok."; 5.2+ replies 204 with no body
+            with self.subTest(reply=reply):
+                metrics, _ = collect('qbittorrent', {
+                    '/api/v2/auth/login': reply,
+                    '/api/v2/transfer/info': {'dl_info_speed': 1000000, 'up_info_speed': 0},
+                    '/api/v2/torrents/info': [],
+                }, username='admin', password='secret')
+                self.assertEqual(metrics['Download rate'], '8.00 Mbps')
+                self.assertEqual(metrics['Active downloads'], 0)
+
     def test_sabnzbd_reads_queue_and_optional_history(self):
         from urllib.parse import parse_qs, urlsplit
 
