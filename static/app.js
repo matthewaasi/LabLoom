@@ -685,7 +685,7 @@ function renderBanner() {
   }));
 }
 
-// ---- Emporia history viewer, mirroring the Emporia app's day/week/month/year views ----
+// ---- Emporia history viewer: charts the Postgres sample history, not the Emporia cloud ----
 const emporia = { kind: '', preset: 'today', drill: null, devices: [], device: '', series: [], error: '', busy: false };
 
 function emporiaRanges() {
@@ -726,7 +726,8 @@ async function loadEmporia() {
   try {
     const {resolution, start, end} = emporiaWindow();
     const params = new URLSearchParams({kind: emporia.kind, resolution,
-      start: emporiaStamp(start), end: emporiaStamp(end)});
+      start: emporiaStamp(start), end: emporiaStamp(end),
+      tz: Intl.DateTimeFormat().resolvedOptions().timeZone});
     if (emporia.device) params.set('device_id', emporia.device);
     const data = await api('emporia/history?' + params.toString());
     if (data.error) {
@@ -942,7 +943,7 @@ function renderEmporia() {
       : `${total.toFixed(1)} kWh`;
   }
   const empty = emporia.busy ? 'Loading…'
-    : emporia.series.length ? `Emporia listed ${emporia.series.length} ${emporia.series.length === 1 ? 'circuit' : 'circuits'} but returned no usage points for this window.`
+    : emporia.series.length ? `The history database holds ${emporia.series.length} ${emporia.series.length === 1 ? 'series' : 'series'} but no samples fall inside this window.`
     : 'No usage data for this window.';
   chart.replaceChildren(...(buckets.length ? [emporiaChart(buckets, resolution)] : [element('p', empty, 'field-help')]));
   if (totals.length > 1) {

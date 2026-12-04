@@ -153,6 +153,56 @@ def prune(days):
         PRUNED_AT = time()
 
 
+EMPORIA_RESOLUTIONS = {'HOURS': 'hour', 'DAYS': 'day', 'MONTHS': 'month'}
+# The Emporia tab charts circuit-level keys for the Vue and whole-home power for the
+# charger; the charger's 'rate' key is amps, not energy, and stays out of the chart.
+EMPORIA_CHART_KEY = {'emporia_vue': "k.channel LIKE 'circuit:%'", 'emporia_evse': "k.channel = 'power'"}
+
+
+def emporia_series(kind, resolution, start, end, zone='UTC'):
+    """Aggregate recorded Emporia power samples into kWh buckets for the history viewer.
+
+    Samples are instantaneous watts captured at polling time, so each bucket's energy
+    integrates every sample's power across the time until the next sample, capping any
+    gap at ten minutes so outages do not invent energy. Vue circuits are recorded under
+    'circuit:<name>' keys and the charger's whole-home power under 'power'. Returns the
+    viewer payload: one series per circuit with ISO bucket starts and kWh values.
+    """
+    if kind not in EMPORIA_CHART_KEY:
+        raise HistoryError('Choose an Emporia Vue or Emporia EV Charger integration first.')
+    part = EMPORIA_RESOLUTIONS.get(resolution)
+    if part is None:
+        raise HistoryError('Unknown history resolution.')
+    if settings() is None:
+        raise HistoryError('The Emporia tab charts the Postgres history, which is not configured. Set the LABLOOM_PG_* variables on the container to start recording samples.')
+    rows = _run(
+        'WITH samples AS (SELECT k.channel AS channel, s.captured_at AS captured_at, '
+        '(s.values ->> k.channel)::double precision AS watts, '
+        'LEAD(s.captured_at) OVER (PARTITION BY k.channel ORDER BY s.captured_at) AS next_at '
+        'FROM labloom_samples s '
+        'CROSS JOIN LATERAL (SELECT jsonb_object_keys(s.values) AS channel) k '
+        'WHERE s.kind = :kind AND ' + EMPORIA_CHART_KEY[kind] + ' '
+        'AND s.captured_at >= :start AND s.captured_at < :end) '
+        'SELECT channel, date_trunc(:part, captured_at AT TIME ZONE :zone) AS bucket, '
+        'SUM(watts * LEAST(EXTRACT(EPOCH FROM next_at - captured_at), 600)) / 3600000.0 AS kwh '
+        'FROM samples WHERE next_at IS NOT NULL '
+        'GROUP BY channel, bucket ORDER BY channel, bucket',
+        {'kind': kind, 'part': part, 'start': start, 'end': end, 'zone': zone})
+    series = {}
+    for channel, bucket, kwh in rows:
+        channel = str(channel)
+        name = 'Charging' if kind == 'emporia_evse' else channel[len('circuit:'):] if channel.startswith('circuit:') else channel
+        try:
+            energy = round(float(kwh), 4)  # SUM of numerics arrives as Decimal from pg8000
+        except (TypeError, ValueError):
+            energy = 0
+        points = series.setdefault(name, [])
+        points.append({'start': bucket.isoformat() if hasattr(bucket, 'isoformat') else str(bucket),
+                       'kwh': energy})
+    return {'resolution': resolution, 'devices': [],
+            'series': [{'name': name, 'points': points} for name, points in series.items()]}
+
+
 def series(service_id, hours=24, points=POINTS):
     """Return {metric id: [[epoch seconds, value], ...]} reduced to at most `points` samples."""
     rows = _run('SELECT captured_at, values FROM labloom_samples '

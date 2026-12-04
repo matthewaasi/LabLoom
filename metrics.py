@@ -778,11 +778,15 @@ def emporia_vue(config, r):
         for entry in sorted(channels, key=lambda item: -(item.get('usage') or 0)):
             if emporia_is_mains(entry):
                 continue
-            power = watts(emporia_power(entry))
+            raw_power = emporia_power(entry)
+            power = watts(raw_power)
             if not power:
                 continue
             name = emporia_channel_name(entry) or f"Circuit {entry.get('channel_num', entry.get('channelNum'))}"
             rows.append(details(name, power))
+            # Per-circuit history for the Emporia tab, which charts the Postgres samples.
+            if isinstance(raw_power, (int, float)):
+                r.raw['circuit:' + name] = round(raw_power, 1)
         total = next((emporia_power(entry) for entry in channels if emporia_is_mains(entry)), None)
         if total is not None:
             r.raw['power'] = round(total, 1)

@@ -49,7 +49,9 @@ The Vue card shows whole-home power plus a per-circuit breakdown using the chann
 
 ### Emporia history viewer
 
-Once an Emporia integration is configured, an **Emporia** tab appears in the header. It opens a history viewer modeled on the Emporia app's own charts: Today / Week / Month / Year bar charts of energy use in kWh, stacked by circuit, with a per-circuit breakdown list underneath. Click a day bar to drill into that day's hourly detail, or a month bar for its daily split, and use **Back** to return. The EV charger gets the same viewer for charging energy. Data is fetched from the Emporia cloud when the view opens and every 30 seconds while it is open, so compare against the Emporia app.
+Once an Emporia integration is configured, an **Emporia** tab appears in the header. The viewer charts what LabLoom has recorded in its Postgres history — not the Emporia cloud — so set the `LABLOOM_PG_*` variables first; without a database the tab explains that it has no samples to chart. It shows Today / Week / Month / Year bar charts of energy use in kWh, stacked by circuit, with a per-circuit breakdown list underneath. Click a day bar to drill into that day's hourly detail, or a month bar for its daily split, and use **Back** to return. The EV charger gets the same viewer for charging energy.
+
+The charts integrate the watts LabLoom records at each poll into kWh per bucket, so they are estimates from the polling snapshots rather than Emporia's metered totals — compare them against the Emporia app with that in mind. Samples only exist from the moment Postgres history was enabled, per-circuit samples from v1.26 on, and the Year view is bounded by the retention setting.
 
 ### Unraid host CPU, RAM, and Intel iGPU
 
@@ -81,7 +83,7 @@ LabLoom normally keeps only the latest snapshot of each service in memory. When 
 
 LabLoom creates its `labloom_samples` table and index on first connection. The **Settings** dialog shows connection status and lets you set retention (1–3650 days, default 90); older samples are pruned about once an hour. A database outage never affects cards — the settings dialog reports the problem instead.
 
-Sparklines need numeric originals, which only some integrations emit today: the Emporia Vue logs whole-home power in watts and the EV charger logs charge rate and charging power. Other integrations will gain sparklines as their readers report raw values alongside display strings.
+Sparklines need numeric originals, which only some integrations emit today: the Emporia Vue logs whole-home power and every branch circuit's power in watts, and the EV charger logs charge rate and charging power. The Emporia tab charts the Vue's and charger's samples (see above). Other integrations will gain sparklines as their readers report raw values alongside display strings.
 
 ## Local development
 

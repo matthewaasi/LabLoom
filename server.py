@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
+from datetime import datetime
 import hmac
 import json
 import os
@@ -15,12 +16,11 @@ import signal
 import ssl
 import time
 
-import emporia_history
 import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
 
-VERSION = '1.25'
+VERSION = '1.26'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -115,6 +115,14 @@ def clean_banner_metrics(value):
     if not isinstance(value, list) or any(item not in BANNER_METRICS for item in value):
         raise ValueError('Choose Unraid banner graphs from CPU, RAM, and GPU.')
     return list(dict.fromkeys(value))
+
+
+def emporia_window(params, name):
+    """Parse one ISO window bound from the viewer's query string into a datetime."""
+    try:
+        return datetime.fromisoformat((params.get(name) or [''])[0][:40].replace('Z', '+00:00'))
+    except ValueError:
+        raise ValueError('Enter a valid history window.') from None
 
 
 def clean_history_days(value):
@@ -256,19 +264,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {'enabled': history.enabled(), 'series': samples})
         if path == '/api/emporia/history':
             params = parse_qs(urlsplit(self.path).query)
-            with LOCK:
-                services = [item for item in STATE['services'] if item['kind'] in EMPORIA]
-            wanted = (params.get('kind') or ['emporia_vue'])[0]
-            services = [item for item in services if item['kind'] == wanted]
+            zone = (params.get('tz') or ['UTC'])[0]
+            if not re.fullmatch(r'[A-Za-z0-9_+/-]{1,64}', zone):
+                zone = 'UTC'
             try:
-                payload = emporia_history.history(
-                    services,
-                    wanted,
-                    (params.get('device_id') or [''])[0],
+                payload = history.emporia_series(
+                    (params.get('kind') or ['emporia_vue'])[0],
                     (params.get('resolution') or ['HOURS'])[0],
-                    (params.get('start') or [''])[0][:40],
-                    (params.get('end') or [''])[0][:40],
-                )
+                    emporia_window(params, 'start'), emporia_window(params, 'end'), zone)
             except ValueError as error:
                 return self.respond(200, {'error': str(error)})
             return self.respond(200, payload)

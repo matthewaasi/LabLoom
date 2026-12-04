@@ -33,7 +33,7 @@ class Recorder:
                 if recorder.fail_next is not None:
                     error, recorder.fail_next = recorder.fail_next, None
                     raise error
-                return recorder.rows if sql.startswith('SELECT') else []
+                return recorder.rows if sql.lstrip().upper().startswith(('SELECT', 'WITH')) else []
 
             def close(self):
                 recorder.calls.append(('close', None))
@@ -138,6 +138,8 @@ class HistoryTests(unittest.TestCase):
             history.record('abc', 'emporia_vue', {'power': 1.0})
             history.prune(30)
             history.series('abc', hours=24, points=4)
+            history.emporia_series('emporia_vue', 'HOURS', None, None, 'UTC')
+            history.emporia_series('emporia_evse', 'DAYS', None, None, 'UTC')
         kinds = ''.join('I' if s.startswith('INSERT') else 'D' if s.startswith('DELETE') else 'S' for s in sqls)
         self.assertIn('IDS', kinds)
 
@@ -146,6 +148,70 @@ class HistoryTests(unittest.TestCase):
         for invalid in (0, 3651, '30', None, True, 1.5):
             with self.subTest(value=invalid), self.assertRaises(ValueError):
                 server.clean_history_days(invalid)
+
+
+try:
+    from test_settings import Request
+except ImportError:  # imported as tests.test_history from the repository root
+    from tests.test_settings import Request
+
+
+class EmporiaSeriesTests(unittest.TestCase):
+    """The Emporia tab charts the Postgres history, so its queries must stay parameterized."""
+
+    def setUp(self):
+        history.CONNECTION = None
+        history.READY = False
+        history.PRUNED_AT = 0.0
+        history.STATUS['error'] = None
+
+    def test_validates_inputs_and_requires_configuration(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(history.HistoryError, 'not configured'):
+                history.emporia_series('emporia_vue', 'HOURS', None, None)
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver') as driver:
+            with self.assertRaises(history.HistoryError):
+                history.emporia_series('not_a_kind', 'HOURS', None, None)
+            with self.assertRaises(history.HistoryError):
+                history.emporia_series('emporia_vue', 'NOPE', None, None)
+            driver.assert_not_called()
+
+    def test_aggregates_recorded_rows_into_viewer_series(self):
+        recorder = Recorder()
+        start = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+        recorder.rows = [('circuit:Kitchen', start, 0.5), ('circuit:Shop', start, 0.25)]
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            payload = history.emporia_series('emporia_vue', 'HOURS', start, start + timedelta(hours=1), 'America/Chicago')
+        self.assertEqual(payload['devices'], [])
+        self.assertEqual({series['name'] for series in payload['series']}, {'Kitchen', 'Shop'})
+        self.assertEqual(payload['series'][0]['points'][0]['kwh'], 0.5)
+        statement = next(call[0] for call in recorder.calls if isinstance(call[0], str) and call[0].startswith('WITH'))
+        self.assertIn("LIKE 'circuit:%'", statement)
+        self.assertNotIn('%s', statement)
+        # The EV charger charts its whole-home power under a single series.
+        recorder.rows = [('power', start, 12.5)]
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            payload = history.emporia_series('emporia_evse', 'DAYS', start, start + timedelta(days=1), 'UTC')
+        self.assertEqual([series['name'] for series in payload['series']], ['Charging'])
+
+    def test_endpoint_serves_series_and_surfaces_database_problems(self):
+        with patch.object(server, 'STATE', {'passwordless': True}), patch.dict(os.environ, {}, clear=True):
+            status, payload, _ = Request('/api/emporia/history?kind=emporia_vue&start=2026-12-04T00:00:00Z&end=2026-12-04T01:00:00Z', True).do_GET()
+        self.assertEqual(status, 200)
+        self.assertIn('not configured', payload['error'])
+        with patch.object(server, 'STATE', {'passwordless': True}), patch.dict(os.environ, CONFIGURED, clear=True), \
+                patch.object(history, '_driver') as driver:
+            Request('/api/emporia/history?start=nonsense&end=x', True).do_GET()
+            driver.assert_not_called()
+        recorder = Recorder()
+        recorder.rows = [('circuit:Kitchen', datetime(2026, 12, 4, 6, tzinfo=timezone.utc), 0.5)]
+        with patch.object(server, 'STATE', {'passwordless': True}), patch.dict(os.environ, CONFIGURED, clear=True), \
+                patch.object(history, '_driver', recorder.driver):
+            status, payload, _ = Request('/api/emporia/history?kind=emporia_vue&resolution=HOURS'
+                                         '&start=2026-12-04T00:00:00Z&end=2026-12-04T01:00:00Z&tz=America/Chicago', True).do_GET()
+        self.assertEqual(status, 200)
+        self.assertEqual(payload['series'][0]['name'], 'Kitchen')
+        self.assertEqual(payload['series'][0]['points'][0]['kwh'], 0.5)
 
 
 class RawValueTests(unittest.TestCase):
@@ -170,9 +236,11 @@ class RawValueTests(unittest.TestCase):
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'monitors': [{'device_id': 'V1', 'connected': True}]},
             '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 111, 'channelUsages': [
-                {'name': 'Main', 'usage': 0.0008}]}]}},
+                {'name': 'Main', 'usage': 0.0008}, {'name': 'Kitchen', 'usage': 0.00005},
+                {'name': 'Shop', 'usage': 0.00001}]}]}},
         })
-        self.assertEqual(raw, {'power': 2880.0})
+        # Whole-home power plus one raw watts sample per branch circuit for the Emporia tab.
+        self.assertEqual(raw, {'power': 2880.0, 'circuit:Kitchen': 180.0, 'circuit:Shop': 36.0})
         raw = self.collect('emporia_evse', {
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'evses': [{'device_id': 'E1', 'connected': True, 'charging_rate': 32}]},
