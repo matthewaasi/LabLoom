@@ -394,7 +394,7 @@ def sabnzbd(config, r):
 
 
 def jellyfin(config, r):
-    r.headers = {'X-Emby-Token': config['key']}
+    r.headers = {'Authorization': f'MediaBrowser Token="{config["key"]}"'}
 
     def sessions(data):
         active = [item for item in data if item.get('NowPlayingItem')]

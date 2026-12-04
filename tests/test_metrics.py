@@ -144,6 +144,17 @@ class MetricsTests(unittest.TestCase):
                                b'<Video title="Show"><Player state="paused"/></Video></MediaContainer>'})
         self.assertEqual(plex, {'Playing': 1, 'Paused': 1, 'Transcodes': 1})
 
+    def test_jellyfin_authenticates_with_media_browser_header(self):
+        seen = []
+        def request(_self, path, **kwargs):
+            seen.append(kwargs.get('headers'))
+            return []
+        with patch('adapters.Client.request', autospec=True, side_effect=request):
+            collect_metrics({'kind': 'jellyfin', 'url': 'http://lab.test', 'key': 'token', 'metrics': ['playing']})
+        self.assertTrue(seen)
+        for headers in seen:
+            self.assertEqual(headers, {'Authorization': 'MediaBrowser Token="token"'})
+
     def test_audiobookshelf_rollup_and_progress(self):
         path = '/api/libraries/first'
         metrics, options = collect('audiobookshelf', {
