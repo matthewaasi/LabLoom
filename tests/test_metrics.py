@@ -71,6 +71,17 @@ class MetricsTests(unittest.TestCase):
         metrics, _ = collect('slskd', responses, metrics=['queued_uploads'])
         self.assertEqual(metrics, {'Queued uploads': None})
 
+    def test_slskd_combined_rates(self):
+        responses = {'/api/v0/application': {'server': {'isConnected': True}},
+                     '/api/v0/transfers/downloads': [{'directories': [{'files': [
+                         {'state': 'InProgress', 'averageSpeed': 1048576}, {'state': 'Queued, Locally'}]}]}],
+                     '/api/v0/transfers/uploads': [{'directories': [{'files': [
+                         {'state': 'InProgress', 'averageSpeed': 524288}]}]}]}
+        metrics, _ = collect('slskd', responses, rate_unit='MiB/s', metrics=['rates'])
+        self.assertEqual(metrics, {'Download / upload rates': '↓ 1.00 MiB/s · ↑ 0.50 MiB/s'})
+        metrics, _ = collect('slskd', responses, metrics=['down_rate', 'up_rate'])
+        self.assertEqual((metrics['Download rate'], metrics['Upload rate']), ('8.39 Mbps', '4.19 Mbps'))
+
     def test_torrent_clients(self):
         qbit, _ = collect('qbittorrent', {
             '/api/v2/transfer/info': {'dl_info_speed': 123, 'up_info_speed': 456},

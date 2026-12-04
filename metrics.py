@@ -21,7 +21,7 @@ SPEC = {
     'lidarr': ('*queued:Queue|*imports:Imports needing attention|*health:Health warnings|missing:Missing monitored tracks|'
                'owned:Artists with files|upcoming:Albums releasing (7 days)|artists:Monitored artists|space:Free space by root folder|queue:Queue details'),
     'slskd': ('*connection:Soulseek connection|*down:Active downloads|*up:Active uploads|*queued:Queued downloads|'
-              'queued_uploads:Queued uploads|down_rate:Download rate|up_rate:Upload rate|failed:Failed transfers|'
+              'queued_uploads:Queued uploads|down_rate:Download rate|up_rate:Upload rate|rates:Download / upload rates|failed:Failed transfers|'
               'shared:Shared files|scan:Share scan|transfers:Active transfers'),
     'qbittorrent': ('*down_rate:Download rate|*up_rate:Upload rate|*down:Active downloads|*seeding:Seeding|'
                     'rates:Download / upload rates|stalled:Stalled torrents|errors:Errored torrents|paused:Paused torrents|space:Download volume free|'
@@ -55,6 +55,7 @@ METRICS = {
 OPTIONS = {
     'qbittorrent': [('category', 'Torrent category'), ('rate_unit', 'Transfer rate units')],
     'deluge': [('rate_unit', 'Transfer rate units')],
+    'slskd': [('rate_unit', 'Transfer rate units')],
     'audiobookshelf': [('library_id', 'Audiobookshelf library')],
     'unifi': [('legacy_site', 'UniFi local site slug (WAN health)'), ('local_username', 'UniFi local username (optional)'),
               ('local_password', 'UniFi local password (optional)')],
@@ -235,6 +236,7 @@ def arr(config, r):
 
 def slskd(config, r):
     root = '/api/v0'
+    units = config.get('rate_unit')
     def application(data):
         server = data['server']
         shares = data.get('shares') or data.get('share') or {}
@@ -245,6 +247,7 @@ def slskd(config, r):
                 'scan': shares.get('scanState') if scanning is None else 'Scanning' if scanning else 'Idle'}
     r.source(('connection', 'shared', 'scan'), lambda: r.get(root + '/application'), application, probe=True)
     results = {}
+    totals = {}
     def summarize(users, direction):
         items = [file for user in users for directory in user.get('directories', []) for file in directory.get('files', [])]
         def in_state(item, *terms):
@@ -252,18 +255,21 @@ def slskd(config, r):
             return any(word in state for word in terms)
         active = [item for item in items if in_state(item, 'inprogress', 'transferring')]
         speeds = [item.get('averageSpeed') for item in active]
+        totals[direction] = sum(speeds) if all(isinstance(value, (int, float)) for value in speeds) else None
         results[direction] = (sum(in_state(item, 'errored', 'failed', 'rejected', 'timedout') for item in items),
                               [details(direction, str(item.get('filename', '')).replace('\\', '/').rsplit('/', 1)[-1],
                                        pct(item.get('percentComplete'))) for item in active[:5]])
         key = 'down' if direction == 'Download' else 'up'
-        values = {key: len(active), key + '_rate': rate(sum(speeds)) if all(isinstance(value, (int, float)) for value in speeds) else None}
+        values = {key: len(active)}
         queue_key = 'queued' if direction == 'Download' else 'queued_uploads'
         values[queue_key] = sum(in_state(item, 'queued') for item in items)
         return values
-    r.source(('down', 'queued', 'failed', 'down_rate', 'transfers'), lambda: r.get(root + '/transfers/downloads'),
+    r.source(('down', 'queued', 'failed', 'down_rate', 'rates', 'transfers'), lambda: r.get(root + '/transfers/downloads'),
              lambda users: summarize(users, 'Download'))
-    r.source(('up', 'queued_uploads', 'failed', 'up_rate', 'transfers'), lambda: r.get(root + '/transfers/uploads'),
+    r.source(('up', 'queued_uploads', 'failed', 'up_rate', 'rates', 'transfers'), lambda: r.get(root + '/transfers/uploads'),
              lambda users: summarize(users, 'Upload'))
+    if totals:
+        r.values.update(torrent_rates(totals.get('Download'), totals.get('Upload'), units))
     if len(results) == 2:
         r.values['failed'] = sum(count for count, _ in results.values())
     if results:

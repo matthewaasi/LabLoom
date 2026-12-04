@@ -13,7 +13,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Integration | Connection | Card |
 | --- | --- | --- |
 | Radarr, Sonarr, Lidarr | API key | Queue, import warnings, health, missing media, calendar and free space |
-| slskd | Read-only API key | Connection, active or queued transfers, average transfer rates and share stats |
+| slskd | Read-only API key | Connection, active or queued transfers, transfer rates and share stats |
 | qBittorrent | WebUI credentials | Transfer rates, states, session totals, disk space and optional category filter |
 | SABnzbd | API Key from Config → General | Queue status, throughput, remaining size, disk space, post-processing and history |
 | Deluge | WebUI password | Daemon connection, rates, torrent states, peers and disk space |
@@ -26,7 +26,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Unraid Host | Read-only host collector mount | Host CPU, RAM, and Intel iGPU engine usage |
 | Website link | HTTP(S) URL | Clickable link and optional HTTP status, latency and timestamp |
 
-Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that the service does not supply show **Unavailable**. Use **Test connection** to see how many selections returned data. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. qBittorrent and Deluge can display separate rates or a combined download/upload row in Mbps or MiB/s. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
+Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that the service does not supply show **Unavailable**. Use **Test connection** to see how many selections returned data. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. qBittorrent, Deluge, and slskd can display separate rates or a combined download/upload row in Mbps or MiB/s. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
 
 ### UniFi WAN
 
