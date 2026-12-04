@@ -620,18 +620,43 @@ function pushUnraid(graphs) {
 }
 
 function bannerGraph(points) {
-  const width = 220, height = 34;
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const width = 260, height = 56;
+  const left = 30, right = 6, top = 6, bottom = 16;
+  const plotW = width - left - right, plotH = height - top - bottom;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  svg.setAttribute('preserveAspectRatio', 'none');
   svg.setAttribute('class', 'banner-graph');
-  if (points.length < 2) return svg;
-  const now = points[points.length - 1][0];
-  const coords = points.map(([stamp, value]) =>
-    `${(width - ((now - stamp) / 60_000) * width).toFixed(1)},${(height - 2 - (Math.min(100, Math.max(0, value)) / 100) * (height - 4)).toFixed(1)}`);
-  const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-  line.setAttribute('points', coords.join(' '));
-  svg.append(line);
+  for (const value of [0, 50, 100]) {
+    const y = top + plotH - (value / 100) * plotH;
+    const grid = document.createElementNS(ns, 'line');
+    grid.setAttribute('x1', left); grid.setAttribute('x2', width - right);
+    grid.setAttribute('y1', y); grid.setAttribute('y2', y);
+    grid.setAttribute('class', 'emporia-grid');
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', left - 4); label.setAttribute('y', y + 4);
+    label.setAttribute('text-anchor', 'end');
+    label.setAttribute('class', 'emporia-axis');
+    label.textContent = value;
+    svg.append(grid, label);
+  }
+  if (points.length > 1) {
+    const now = points[points.length - 1][0];
+    const coords = points.map(([stamp, value]) =>
+      `${(left + plotW - ((now - stamp) / 60_000) * plotW).toFixed(1)},${(top + plotH - (Math.min(100, Math.max(0, value)) / 100) * plotH).toFixed(1)}`);
+    const line = document.createElementNS(ns, 'polyline');
+    line.setAttribute('points', coords.join(' '));
+    svg.append(line);
+    for (const [label, seconds] of [['-60s', 60], ['-30s', 30], ['now', 0]]) {
+      const text = document.createElementNS(ns, 'text');
+      text.setAttribute('x', left + (1 - seconds / 60) * plotW);
+      text.setAttribute('y', height - 4);
+      text.setAttribute('text-anchor', seconds === 60 ? 'start' : seconds === 0 ? 'end' : 'middle');
+      text.setAttribute('class', 'emporia-axis');
+      text.textContent = label;
+      svg.append(text);
+    }
+  }
   return svg;
 }
 
@@ -755,9 +780,21 @@ function emporiaChart(buckets, resolution) {
   const colors = new Map(names.map((name, index) => [name, PALETTE[index % PALETTE.length]]));
   colors.set('Other', '#5a6178');
   const max = Math.max(...buckets.map(bucket => bucket.total), 0.001);
-  const left = 52, right = 8, top = 16, bottom = 34;
+  const left = 58, right = 8, top = 16, bottom = 46;
   const plotW = 960 - left - right, plotH = 300 - top - bottom;
   const ns = 'http://www.w3.org/2000/svg';
+  const yTitle = document.createElementNS(ns, 'text');
+  yTitle.setAttribute('x', 14); yTitle.setAttribute('y', top + plotH / 2);
+  yTitle.setAttribute('text-anchor', 'middle');
+  yTitle.setAttribute('transform', `rotate(-90 14 ${top + plotH / 2})`);
+  yTitle.setAttribute('class', 'emporia-axis');
+  yTitle.textContent = 'kWh';
+  const xTitle = document.createElementNS(ns, 'text');
+  xTitle.setAttribute('x', left + plotW / 2); xTitle.setAttribute('y', 300 - 6);
+  xTitle.setAttribute('text-anchor', 'middle');
+  xTitle.setAttribute('class', 'emporia-axis');
+  xTitle.textContent = 'Time';
+  svg.append(yTitle, xTitle);
   for (const fraction of [0, 0.5, 1]) {
     const y = top + plotH - fraction * plotH;
     const grid = document.createElementNS(ns, 'line');
@@ -811,7 +848,7 @@ function emporiaChart(buckets, resolution) {
     svg.append(hit);
     if (index % labelEvery === 0) {
       const label = document.createElementNS(ns, 'text');
-      label.setAttribute('x', left + index * step + step / 2); label.setAttribute('y', 300 - 12);
+      label.setAttribute('x', left + index * step + step / 2); label.setAttribute('y', top + plotH + 18);
       label.setAttribute('text-anchor', 'middle');
       label.setAttribute('class', 'emporia-axis');
       label.textContent = emporiaBarLabel(bucket.stamp, resolution);
