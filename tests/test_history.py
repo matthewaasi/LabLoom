@@ -133,16 +133,16 @@ class RawValueTests(unittest.TestCase):
         raw = self.collect('emporia_vue', {
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'monitors': [{'device_id': 'V1', 'connected': True}]},
-            '/v1/customers/devices/usages': {'device_usages': [{'device_gid': 111, 'channel_usages': [
-                {'channel_id': 'Mains', 'name': 'Main', 'usage': 0.85}]}]},
+            '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 111, 'channelUsages': [
+                {'name': 'Main', 'usage': 0.0008}]}]}},
         })
-        self.assertEqual(raw, {'power': 3060.0})
+        self.assertEqual(raw, {'power': 2880.0})
         raw = self.collect('emporia_evse', {
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'evses': [{'device_id': 'E1', 'connected': True, 'charging_rate': 32}]},
             '/v1/customers/evse/control': {'session_active': False},
-            '/v1/customers/devices/usages': {'device_usages': [{'device_gid': 222, 'channel_usages': [
-                {'channel_id': 'Mains', 'name': 'Main', 'usage': 0.01}]}]},
+            '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 222, 'channelUsages': [
+                {'name': 'Main', 'usage': 0.00001}]}]}},
         })
         self.assertEqual(raw, {'rate': 32.0, 'power': 36.0})
 
