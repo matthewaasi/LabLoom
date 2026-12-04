@@ -61,11 +61,7 @@ function render() {
     ? [online + ' online', errors ? errors + ' need attention' : '', state.services.length + ' configured'].filter(Boolean).join(' · ')
     : 'Your homelab at a glance';
   const nodes = [];
-  if (state.manage && !state.dashboardOrder && matches.length) {
-    const grid = element('div', undefined, 'grid');
-    grid.append(...matches.map(card));
-    nodes.push(grid);
-  } else for (const group of new Set(matches.map(service => service.group))) {
+  for (const group of new Set(matches.map(service => service.group))) {
     const section = element('section', undefined, 'group');
     section.append(element('h2', group));
     const grid = element('div', undefined, 'grid');
