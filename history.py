@@ -100,15 +100,19 @@ def _connect():
     STATUS['error'] = None
 
 
-def _run(sql, args=()):
-    """Execute one statement, reconnecting once when the pooled connection is stale."""
+def _run(sql, params=None):
+    """Execute one statement, reconnecting once when the pooled connection is stale.
+
+    pg8000's native interface binds parameters by name (:placeholder style),
+    not the DB-API %s markers, so params must be a mapping of names.
+    """
     global CONNECTION
     with LOCK:
         for attempt in (1, 2):
             try:
                 if CONNECTION is None:
                     _connect()
-                return CONNECTION.run(sql, *args)
+                return CONNECTION.run(sql, **(params or {}))
             except Exception as error:
                 message = str(error) or type(error).__name__
                 STATUS['error'] = f'Postgres history: {message}'
@@ -123,8 +127,9 @@ def _run(sql, args=()):
 
 def record(service_id, kind, values):
     """Store one numeric sample; callers treat this as best effort."""
-    _run('INSERT INTO labloom_samples (service_id, kind, captured_at, values) VALUES (%s, %s, now(), %s)',
-         (service_id, kind, json.dumps(values)))
+    _run('INSERT INTO labloom_samples (service_id, kind, captured_at, values) '
+         'VALUES (:service_id, :kind, now(), :values)',
+         {'service_id': service_id, 'kind': kind, 'values': json.dumps(values)})
 
 
 def prune(days):
@@ -135,7 +140,8 @@ def prune(days):
     with LOCK:
         if time() - PRUNED_AT < 3600:
             return
-    _run("DELETE FROM labloom_samples WHERE captured_at < now() - make_interval(days => %s)", (int(days),))
+    _run("DELETE FROM labloom_samples WHERE captured_at < now() - make_interval(days => :days)",
+         {'days': int(days)})
     with LOCK:
         PRUNED_AT = time()
 
@@ -143,8 +149,8 @@ def prune(days):
 def series(service_id, hours=24, points=POINTS):
     """Return {metric id: [[epoch seconds, value], ...]} reduced to at most `points` samples."""
     rows = _run('SELECT captured_at, values FROM labloom_samples '
-                'WHERE service_id = %s AND captured_at > now() - make_interval(hours => %s) '
-                'ORDER BY captured_at', (service_id, int(hours)))
+                'WHERE service_id = :service_id AND captured_at > now() - make_interval(hours => :hours) '
+                'ORDER BY captured_at', {'service_id': service_id, 'hours': int(hours)})
     buckets = {}
     span = max(1, len(rows)) / max(1, points)
     for index, row in enumerate(rows):

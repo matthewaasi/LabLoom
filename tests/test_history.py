@@ -28,8 +28,8 @@ class Recorder:
             def __init__(self, **kwargs):
                 recorder.calls.append(('connect', kwargs))
 
-            def run(self, sql, *args):
-                recorder.calls.append((sql, args))
+            def run(self, sql, **params):
+                recorder.calls.append((sql, params))
                 if recorder.fail_next is not None:
                     error, recorder.fail_next = recorder.fail_next, None
                     raise error
@@ -70,7 +70,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(sum('CREATE TABLE' in sql for sql in statements), 1)
         inserts = [call for call in recorder.calls if call[0].startswith('INSERT')]
         self.assertEqual(len(inserts), 2)
-        self.assertEqual(json.loads(inserts[0][1][2]), {'power': 3060.0})
+        self.assertEqual(json.loads(inserts[0][1]['values']), {'power': 3060.0})
 
     def test_stale_connection_reconnects_and_retries(self):
         recorder = Recorder()
@@ -91,7 +91,7 @@ class HistoryTests(unittest.TestCase):
             history.prune(30)
         deletes = [call for call in recorder.calls if isinstance(call[0], str) and call[0].startswith('DELETE')]
         self.assertEqual(len(deletes), 1)
-        self.assertEqual(deletes[0][1], (30,))
+        self.assertEqual(deletes[0][1], {'days': 30})
 
     def test_series_downsamples_and_averages(self):
         recorder = Recorder()
@@ -104,6 +104,42 @@ class HistoryTests(unittest.TestCase):
         self.assertTrue(all(isinstance(point[0], int) for point in samples['power']))
         first_bucket = [(row[1] if isinstance(row[1], dict) else json.loads(row[1]))['power'] for row in recorder.rows[:3]]
         self.assertAlmostEqual(samples['power'][0][1], sum(first_bucket) / len(first_bucket), places=2)
+
+    def test_sql_uses_pg8000_named_placeholders(self):
+        """Guard the placeholder style: pg8000.native binds :name params, not DB-API %s."""
+        try:
+            import pg8000.native
+        except ImportError:
+            self.skipTest('pg8000 not installed')
+        to_statement = pg8000.native.to_statement
+        recorder = Recorder()
+        sqls = []
+
+        class Connection:
+            def __init__(self, **kwargs):
+                pass
+
+            def run(self, sql, **params):
+                # Parse every statement the way the real driver does; DB-API %s
+                # markers would be sent to the server verbatim and fail there.
+                if '%s' in sql:
+                    raise AssertionError('DB-API %s marker reached the driver: ' + sql)
+                if params:
+                    statement, make_vals = to_statement(sql)
+                    make_vals(params)
+                sqls.append(sql)
+                return recorder.rows if sql.startswith('SELECT') else []
+
+            def close(self):
+                pass
+
+        with patch.dict(os.environ, CONFIGURED, clear=True), \
+                patch.object(history, '_driver', lambda: types.SimpleNamespace(Connection=Connection)):
+            history.record('abc', 'emporia_vue', {'power': 1.0})
+            history.prune(30)
+            history.series('abc', hours=24, points=4)
+        kinds = ''.join('I' if s.startswith('INSERT') else 'D' if s.startswith('DELETE') else 'S' for s in sqls)
+        self.assertIn('IDS', kinds)
 
     def test_retention_validation(self):
         self.assertEqual(server.clean_history_days(90), 90)
