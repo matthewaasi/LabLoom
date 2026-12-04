@@ -1,0 +1,169 @@
+"""Optional Postgres-backed sample history for numeric metrics.
+
+LabLoom stays useful with no database at all: history activates only when
+LABLOOM_PG_URL or the LABLOOM_PG_* variables are present, and every failure
+here is contained so a database outage never takes a dashboard card down.
+The pg8000 driver is imported lazily, so development and tests run without it.
+"""
+import json
+import os
+import ssl
+from threading import Lock
+from time import time
+from urllib.parse import urlsplit
+
+DEFAULT_DAYS = 90
+MIN_DAYS, MAX_DAYS = 1, 3650
+POINTS = 180  # sparkline resolution after downsampling
+SCHEMA = """CREATE TABLE IF NOT EXISTS labloom_samples (
+    service_id text NOT NULL,
+    kind text NOT NULL,
+    captured_at timestamptz NOT NULL DEFAULT now(),
+    values jsonb NOT NULL
+)"""
+INDEX = 'CREATE INDEX IF NOT EXISTS labloom_samples_service_time ON labloom_samples (service_id, captured_at DESC)'
+
+LOCK = Lock()
+CONNECTION = None
+READY = False
+PRUNED_AT = 0.0
+STATUS = {'error': None}
+
+
+class HistoryError(ValueError):
+    """A database configuration or connection failure with a displayable message."""
+
+
+def settings():
+    """Return the parsed connection settings, or None when history is not configured."""
+    url = os.getenv('LABLOOM_PG_URL', '').strip()
+    if url:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ('postgres', 'postgresql') or not parsed.hostname:
+            raise HistoryError('LABLOOM_PG_URL must be a postgres:// connection URL.')
+        return {'host': parsed.hostname, 'port': parsed.port or 5432,
+                'database': (parsed.path or '/labloom').lstrip('/') or 'labloom',
+                'user': parsed.username or '', 'password': parsed.password or ''}
+    host = os.getenv('LABLOOM_PG_HOST', '').strip()
+    if not host:
+        return None
+    try:
+        port = int(os.getenv('LABLOOM_PG_PORT') or 5432)
+    except ValueError:
+        raise HistoryError('LABLOOM_PG_PORT must be a number.') from None
+    return {'host': host, 'port': port, 'database': os.getenv('LABLOOM_PG_DATABASE', 'labloom'),
+            'user': os.getenv('LABLOOM_PG_USER', ''), 'password': os.getenv('LABLOOM_PG_PASSWORD', '')}
+
+
+def enabled():
+    try:
+        return settings() is not None
+    except HistoryError:
+        return True  # misconfigured on purpose; surface the error in the UI instead of hiding it
+
+
+def status():
+    with LOCK:
+        configured = False
+        try:
+            configured = settings() is not None
+        except HistoryError as error:
+            STATUS['error'] = str(error)
+        return {'configured': configured, 'connected': CONNECTION is not None and STATUS['error'] is None,
+                'error': STATUS['error'], 'default_days': DEFAULT_DAYS, 'min_days': MIN_DAYS, 'max_days': MAX_DAYS}
+
+
+def _driver():
+    try:
+        import pg8000.native
+    except ImportError:
+        raise HistoryError('The Postgres history needs the pg8000 package. Rebuild the LabLoom image or install pg8000.') from None
+    return pg8000.native
+
+
+def _connect():
+    global CONNECTION, READY
+    driver = _driver()
+    options = settings()
+    if options is None:
+        raise HistoryError('Postgres history is not configured.')
+    kwargs = {name: options[name] for name in ('host', 'port', 'database', 'user')}
+    if options['password']:
+        kwargs['password'] = options['password']
+    if os.getenv('LABLOOM_PG_SSL') == '1':
+        kwargs['ssl_context'] = ssl.create_default_context()
+    CONNECTION = driver.Connection(timeout=10, **kwargs)
+    if not READY:
+        CONNECTION.run(SCHEMA)
+        CONNECTION.run(INDEX)
+        READY = True
+    STATUS['error'] = None
+
+
+def _run(sql, args=()):
+    """Execute one statement, reconnecting once when the pooled connection is stale."""
+    global CONNECTION
+    with LOCK:
+        for attempt in (1, 2):
+            try:
+                if CONNECTION is None:
+                    _connect()
+                return CONNECTION.run(sql, *args)
+            except Exception as error:
+                message = str(error) or type(error).__name__
+                STATUS['error'] = f'Postgres history: {message}'
+                try:
+                    if CONNECTION is not None:
+                        CONNECTION.close()
+                finally:
+                    CONNECTION = None
+                if attempt == 2:
+                    raise HistoryError(STATUS['error']) from None
+
+
+def record(service_id, kind, values):
+    """Store one numeric sample; callers treat this as best effort."""
+    _run('INSERT INTO labloom_samples (service_id, kind, captured_at, values) VALUES (%s, %s, now(), %s)',
+         (service_id, kind, json.dumps(values)))
+
+
+def prune(days):
+    """Delete samples older than the retention window, at most once per hour."""
+    global PRUNED_AT
+    if not enabled():
+        return
+    with LOCK:
+        if time() - PRUNED_AT < 3600:
+            return
+    _run("DELETE FROM labloom_samples WHERE captured_at < now() - make_interval(days => %s)", (int(days),))
+    with LOCK:
+        PRUNED_AT = time()
+
+
+def series(service_id, hours=24, points=POINTS):
+    """Return {metric id: [[epoch seconds, value], ...]} reduced to at most `points` samples."""
+    rows = _run('SELECT captured_at, values FROM labloom_samples '
+                'WHERE service_id = %s AND captured_at > now() - make_interval(hours => %s) '
+                'ORDER BY captured_at', (service_id, int(hours)))
+    buckets = {}
+    span = max(1, len(rows)) / max(1, points)
+    for index, row in enumerate(rows):
+        stamp, values = row[0], row[1]
+        if isinstance(values, str):
+            try:
+                values = json.loads(values)
+            except ValueError:
+                continue
+        if not isinstance(values, dict):
+            continue
+        bucket = buckets.setdefault(int(index / span), {})
+        for metric, value in values.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                bucket.setdefault(metric, []).append((stamp.timestamp(), float(value)))
+    output = {}
+    for entries in buckets.values():
+        for metric, samples in entries.items():
+            window = max(1, len(samples))
+            average = sum(sample[1] for sample in samples) / window
+            output.setdefault(metric, []).append([round(samples[0][0]), round(average, 3)])
+    return {metric: sorted(samples) for metric, samples in output.items()}

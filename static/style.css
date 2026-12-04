@@ -68,3 +68,16 @@ dl .metric-unavailable dd {
 #version {
   font-weight: 650;
 }
+.spark {
+  display: block;
+  width: 120px;
+  height: 26px;
+  margin-top: .3rem;
+  color: var(--accent);
+}
+.spark polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  opacity: .8;
+}

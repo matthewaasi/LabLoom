@@ -5,7 +5,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import hmac
 import json
 import os
@@ -15,6 +15,7 @@ import signal
 import ssl
 import time
 
+import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected
 
@@ -108,9 +109,15 @@ def clean(data, old=None):
     return record
 
 
-def snapshot(record):
+def clean_history_days(value):
+    if type(value) is not int or not history.MIN_DAYS <= value <= history.MAX_DAYS:
+        raise ValueError(f'History retention must be between {history.MIN_DAYS} and {history.MAX_DAYS} days.')
+    return value
+
+
+def snapshot(record, raw=None):
     try:
-        metrics, options, notes = collect_metrics(record)
+        metrics, options, notes = collect_metrics(record, raw)
         return {'status': 'online', 'metrics': metrics, 'options': options, 'notes': notes, 'checked': time.time()}
     except ssl.SSLCertVerificationError:
         message = 'Certificate verification failed. Use a trusted certificate or allow an unverified TLS certificate for this integration.'
@@ -126,10 +133,16 @@ def snapshot(record):
 
 
 def collect(record):
-    result = snapshot(record)
+    raw = {} if history.enabled() else None
+    result = snapshot(record, raw=raw)
     with LOCK:
         if any(item == record for item in STATE['services']):
             CACHE[record['id']] = result
+    if raw and result['status'] == 'online':
+        try:
+            history.record(record['id'], record['kind'], raw)
+        except Exception:
+            pass  # the settings dialog surfaces database problems; cards stay up
 
 
 def service_view(record):
@@ -152,6 +165,10 @@ def schedule():
                 continue
             CACHE[record['id']] = cached | {'running': True}
             WORKERS.submit(collect, record.copy())
+    try:
+        history.prune(STATE.get('history_days', history.DEFAULT_DAYS))
+    except Exception:
+        pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -198,13 +215,32 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/settings':
             with LOCK:
                 overrides = STATE.get('poll_intervals', {}).copy()
+                days = STATE.get('history_days', history.DEFAULT_DAYS)
             return self.respond(200, {'poll_intervals': overrides, 'defaults': POLL_DEFAULTS,
-                                      'min': POLL_MIN, 'max': POLL_MAX})
+                                      'min': POLL_MIN, 'max': POLL_MAX,
+                                      'history_days': days, 'history': history.status()})
         if path == '/api/dashboard':
             schedule()
             with LOCK:
                 services = [service_view(item) for item in STATE['services']]
-            return self.respond(200, {'services': services, 'catalog': CATALOG, 'metrics': METRICS, 'options': OPTIONS})
+            return self.respond(200, {'services': services, 'catalog': CATALOG, 'metrics': METRICS,
+                                      'options': OPTIONS, 'history_enabled': history.enabled()})
+        if path == '/api/history':
+            params = parse_qs(urlsplit(self.path).query)
+            service_id = (params.get('id') or [''])[0]
+            try:
+                hours = min(720, max(1, int((params.get('hours') or ['24'])[0])))
+            except ValueError:
+                hours = 24
+            with LOCK:
+                known = any(item['id'] == service_id for item in STATE['services'])
+            if not known:
+                return self.respond(404, {'error': 'Integration no longer exists.'})
+            try:
+                samples = history.series(service_id, hours) if history.enabled() else {}
+            except Exception as error:
+                return self.respond(200, {'enabled': True, 'series': {}, 'error': str(error)})
+            return self.respond(200, {'enabled': history.enabled(), 'series': samples})
         self.respond(404, {'error': 'Page not found.'})
 
     def authenticated(self):
@@ -249,9 +285,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(401, {'error': 'Sign in to continue.'})
         if path == '/api/settings':
             intervals = clean_poll_intervals(data.get('poll_intervals'))
+            changes = {'poll_intervals': intervals}
+            if 'history_days' in data:
+                changes['history_days'] = clean_history_days(data['history_days'])
             with LOCK:
-                save({'poll_intervals': intervals})
-            return self.respond(200, {'poll_intervals': intervals})
+                save(changes)
+            return self.respond(200, changes)
         if path == '/api/logout':
             SESSIONS.pop(self.token(), None)
             return self.respond(200, {}, headers={'Set-Cookie': 'labloom=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict'})

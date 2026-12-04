@@ -5,7 +5,7 @@ const element = (tag, text, className) => {
   if (className) node.className = className;
   return node;
 };
-const state = { services: [], catalog: {}, manage: false, session: false };
+const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: 0 };
 const editor = $('#editor');
 const form = $('#integration-form');
 const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -112,6 +112,27 @@ function render() {
   }
 }
 
+function sparkline(points) {
+  const width = 120, height = 26;
+  const values = points.map(point => point[1]);
+  let low = Math.min(...values), high = Math.max(...values);
+  if (high === low) high = low + 1;
+  const start = points[0][0], end = points[points.length - 1][0] || start + 1;
+  const coords = points.map(([stamp, value]) =>
+    `${(((stamp - start) / (end - start)) * width).toFixed(1)},${(height - 2 - ((value - low) / (high - low)) * (height - 4)).toFixed(1)}`);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('class', 'spark');
+  svg.setAttribute('aria-hidden', 'true');
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  line.setAttribute('points', coords.join(' '));
+  const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+  const format = value => value >= 100 ? Math.round(value) : Number(value.toFixed(1));
+  title.textContent = `Last 24h · ${format(low)} – ${format(high)}`;
+  svg.append(title, line);
+  return svg;
+}
+
 function attention(service) {
   const field = (state.metrics?.[service.kind] || []).find(item => item.id === 'imports');
   const value = field && service.snapshot.metrics?.[field.label];
@@ -160,6 +181,9 @@ function card(service) {
     } else {
       summary.textContent = Array.isArray(value) ? 'None' : value;
     }
+    const metricId = (state.metrics?.[service.kind] || []).find(item => item.label === name)?.id;
+    const points = state.series[service.id]?.[metricId];
+    if (points && points.length > 1) summary.append(sparkline(points));
     metric.append(element('dt', name), summary);
     metrics.append(metric);
   }
@@ -385,6 +409,19 @@ $('#settings').onclick = async () => {
       label.append(input);
       return label;
     }));
+    const daysLabel = element('label', 'History retention (days)');
+    const daysInput = element('input');
+    daysInput.name = 'history_days';
+    daysInput.type = 'number';
+    daysInput.min = data.history.min_days;
+    daysInput.max = data.history.max_days;
+    daysInput.step = '1';
+    daysInput.value = data.history_days ?? '';
+    daysInput.placeholder = `Default ${data.history.default_days}`;
+    daysLabel.append(daysInput);
+    pollFields.append(daysLabel, element('p', data.history.error || (data.history.configured
+      ? data.history.connected ? 'Postgres history is connected.' : 'Postgres history is configured but not connected yet.'
+      : 'Set LABLOOM_PG_* environment variables on the container to store metric history in Postgres.'), 'field-help'));
     settingsStatus.textContent = '';
     saveSettings.disabled = false;
   } catch (error) {
@@ -400,10 +437,14 @@ pollForm.onsubmit = async event => {
   if (saveSettings.disabled) return;
   saveSettings.disabled = true;
   settingsStatus.textContent = 'Saving settings…';
-  const intervals = Object.fromEntries([...new FormData(pollForm)]
-    .filter(([, value]) => value !== '').map(([kind, value]) => [kind, Number(value)]));
+  const submitted = [...new FormData(pollForm)];
+  const intervals = Object.fromEntries(submitted
+    .filter(([key, value]) => key !== 'history_days' && value !== '').map(([kind, value]) => [kind, Number(value)]));
+  const payload = {poll_intervals: intervals};
+  const days = submitted.find(([key]) => key === 'history_days')?.[1];
+  if (days) payload.history_days = Number(days);
   try {
-    await api('settings', {poll_intervals: intervals});
+    await api('settings', payload);
     settingsEditor.close();
     await refresh(true);
   } catch (error) {
@@ -412,6 +453,28 @@ pollForm.onsubmit = async event => {
     saveSettings.disabled = false;
   }
 };
+
+let seriesBusy = false;
+async function loadSeries(force = false) {
+  if (!state.historyEnabled || seriesBusy) return;
+  const targets = state.services.filter(service => service.snapshot.status === 'online');
+  const stale = force || Date.now() - state.seriesAt > 60_000;
+  if (!stale && targets.every(service => state.series[service.id])) return;
+  seriesBusy = true;
+  try {
+    for (const service of targets) {
+      if (!force && state.series[service.id]) continue;
+      const data = await api('history?id=' + encodeURIComponent(service.id) + '&hours=24');
+      state.series[service.id] = data.series || {};
+    }
+    state.seriesAt = Date.now();
+    render();
+  } catch {
+    /* History is cosmetic; the next refresh cycle retries. */
+  } finally {
+    seriesBusy = false;
+  }
+}
 
 let refreshing = false;
 async function refresh(force = false) {
@@ -425,7 +488,9 @@ async function refresh(force = false) {
     state.metrics = data.metrics;
     state.options = data.options;
     state.services = data.services;
+    state.historyEnabled = !!data.history_enabled;
     if (force || !unchanged) render();
+    loadSeries(force);
   } catch (error) {
     $('#notice').textContent = error.message;
   } finally {

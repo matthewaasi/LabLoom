@@ -2,7 +2,9 @@ FROM python:3.13-slim
 LABEL org.opencontainers.image.source="https://github.com/matthewaasi/LabLoom"
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-COPY server.py adapters.py metrics.py emporia.py ./
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY server.py adapters.py metrics.py emporia.py history.py ./
 COPY static ./static
 COPY assets/labloom-icon.png ./assets/labloom-icon.png
 RUN mkdir /data && chown 1000:1000 /data

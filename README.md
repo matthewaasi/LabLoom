@@ -59,6 +59,21 @@ The Vue card shows whole-home power plus a per-circuit breakdown using the chann
 
 CPU usage is based on host CPU counter deltas. RAM used is total less available RAM. The Intel collector reports Video and Render/3D utilization, with optional Copy and Video Enhance where the driver provides them. If multiple engines in a class are reported individually, the card shows the busiest one. The collector writes samples about every two seconds and LabLoom expires samples after ten seconds. CPU and RAM remain available without GPU telemetry. If Intel GPU selection needs to be explicit, set `LABLOOM_INTEL_DEVICE=drm:/dev/dri/card0`, substituting the device shown by `intel_gpu_top -L`.
 
+### Metric history in Postgres (optional)
+
+LabLoom normally keeps only the latest snapshot of each service in memory. When you give it a Postgres database, it also stores numeric metric samples and draws 24-hour sparklines on cards that have them. History is off until you set connection variables on the container:
+
+| Variable | Purpose |
+| --- | --- |
+| `LABLOOM_PG_URL` | Full DSN such as `postgresql://labloom:secret@192.168.1.10:5432/labloom` (overrides the individual variables) |
+| `LABLOOM_PG_HOST`, `LABLOOM_PG_PORT` | Database host and port (default 5432) |
+| `LABLOOM_PG_DATABASE`, `LABLOOM_PG_USER`, `LABLOOM_PG_PASSWORD` | Database name (default `labloom`), role, and password |
+| `LABLOOM_PG_SSL` | Set to `1` when the server requires TLS |
+
+LabLoom creates its `labloom_samples` table and index on first connection. The **Settings** dialog shows connection status and lets you set retention (1–3650 days, default 90); older samples are pruned about once an hour. A database outage never affects cards — the settings dialog reports the problem instead.
+
+Sparklines need numeric originals, which only some integrations emit today: the Emporia Vue logs whole-home power in watts and the EV charger logs charge rate and charging power. Other integrations will gain sparklines as their readers report raw values alongside display strings.
+
 ## Local development
 
 Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Run `python3 -m unittest discover -s tests` for the mocked API checks. Use the app's **Test connection** button to confirm an integration against your installed version.

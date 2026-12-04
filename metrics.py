@@ -138,6 +138,7 @@ class Reader:
         self.client = Client(config)
         self.ids = set(selected(config))
         self.values = {}
+        self.raw = {}  # numeric originals for history logging, keyed by metric id
         self.failures = []
         self.notes = {}
         self.successes = 0
@@ -734,6 +735,9 @@ def emporia_vue(config, r):
 
     def usage_summary(data):
         channels = emporia_channels(data, gid)
+        total = next((entry.get('usage') for entry in channels if str(entry.get('name', '')).lower() == 'main'), None)
+        if isinstance(total, (int, float)):
+            r.raw['power'] = round(total * 3600, 1)
         rows = []
         for entry in sorted(channels, key=lambda item: -(item.get('usage') or 0)):
             name = str(entry.get('name') or f"Circuit {entry.get('channelNum')}")
@@ -755,6 +759,8 @@ def emporia_evse(config, r):
         if charger.get('connected') is not True:
             return {'status': 'Offline'}
         limit, maximum = charger.get('charging_rate'), charger.get('max_charging_rate')
+        if isinstance(limit, (int, float)):
+            r.raw['rate'] = float(limit)
         amps = f'{limit:g} A' if isinstance(limit, (int, float)) else None
         ceiling = f' of {maximum:g} A max' if isinstance(maximum, (int, float)) and amps else ''
         return {'status': str(charger.get('charger_status') or '').replace('_', ' ').title() or None,
@@ -773,7 +779,11 @@ def emporia_evse(config, r):
     r.source(('session',), lambda: r.get('/v1/customers/evse/control', {'device_id': serial}), session)
 
     def power_summary(data):
-        return {'power': emporia_main_watts(emporia_channels(data, gid))}
+        channels = emporia_channels(data, gid)
+        total = next((entry.get('usage') for entry in channels if str(entry.get('name', '')).lower() == 'main'), None)
+        if isinstance(total, (int, float)):
+            r.raw['power'] = round(total * 3600, 1)
+        return {'power': emporia_main_watts(channels)}
     r.source(('power',), lambda: emporia_usage(r, gid), power_summary)
 
 
@@ -853,8 +863,10 @@ READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittor
            'emporia_vue': emporia_vue, 'emporia_evse': emporia_evse}
 
 
-def collect_metrics(config):
-    """Return (values by label, options, reasons for unavailable fields)."""
+def collect_metrics(config, raw=None):
+    """Return (values by label, options, reasons for unavailable fields).
+
+    Pass a dict as `raw` to also receive numeric originals per metric id for history logging."""
     kind = config['kind']
     ids = selected(config)
     options = {}
@@ -871,6 +883,8 @@ def collect_metrics(config):
         if not reader.successes and reader.failures:
             raise reader.failures[0]
         values = reader.values
+        if raw is not None:
+            raw.update(reader.raw)
         options = getattr(reader, 'options', {})
         reasons = reader.notes
     result = {field['label']: values.get(field['id']) for field in METRICS[kind] if field['id'] in ids}

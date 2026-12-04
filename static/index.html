@@ -11,7 +11,7 @@
 <dialog id="settings-editor" aria-labelledby="settings-title">
   <form id="settings-form">
     <div class="dialog-head"><h2 id="settings-title">Polling settings</h2><button type="button" id="close-settings" aria-label="Close settings">×</button></div>
-    <p class="field-help">Set seconds between checks for each integration type. Leave a field blank to use its default.</p>
+    <p class="field-help">Set seconds between checks for each integration type, and how many days of metric history to keep in Postgres. Leave a field blank to use its default.</p>
     <div id="poll-fields"></div>
     <p id="settings-status" role="status"></p>
     <div class="actions"><button type="button" id="reset-polling">Use defaults</button><button class="primary" id="save-settings">Save settings</button></div>
