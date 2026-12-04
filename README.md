@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/labloom-icon.png" alt="LabLoom logo" width="128">
+</p>
+
 # LabLoom
 
 A browser-configured dashboard for self-hosted services. Add, test, edit, group, and reorder cards from the dashboard. On the first visit, you can continue without a password or set an admin password. Integrations read metrics from the server, so your browser never needs the service credentials.
