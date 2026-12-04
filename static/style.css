@@ -38,6 +38,11 @@ dl .metric-rows {
   font-size: .875rem;
   font-weight: 400;
 }
+dl .metric-unavailable dd {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: .875rem;
+}
 #poll-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));

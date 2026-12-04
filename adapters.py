@@ -30,6 +30,14 @@ def traffic(value):
     return f'{float(value) * 8 / 1_000_000:,.2f} Mbps'
 
 
+class ServiceError(ValueError):
+    """An HTTP-level failure that keeps the response status for callers that branch on it."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
 class Client:
     def __init__(self, config):
         self.url = urlsplit(config['url'])
@@ -39,14 +47,16 @@ class Client:
             self.tls.check_hostname = False
             self.tls.verify_mode = ssl.CERT_NONE
 
-    def request(self, path, *, headers=None, body=None, method='GET', raw=False, status_only=False):
+    def request(self, path, *, headers=None, body=None, method='GET', raw=False, status_only=False,
+                limit=8_000_000, timeout=None):
         headers = dict(headers or {})
         if self.cookie:
             headers['Cookie'] = self.cookie
+        wait = 5 if timeout is None else timeout
         if self.url.scheme == 'https':
-            connection = http.client.HTTPSConnection(self.url.hostname, self.url.port, timeout=5, context=self.tls)
+            connection = http.client.HTTPSConnection(self.url.hostname, self.url.port, timeout=wait, context=self.tls)
         else:
-            connection = http.client.HTTPConnection(self.url.hostname, self.url.port, timeout=5)
+            connection = http.client.HTTPConnection(self.url.hostname, self.url.port, timeout=wait)
         try:
             target = self.url.path.rstrip('/') + path or '/'
             connection.request(method, target, body, headers)
@@ -54,14 +64,14 @@ class Client:
             if status_only:
                 return response.status
             if response.status in (401, 403):
-                raise ValueError('The service rejected the credentials or denied access.')
+                raise ServiceError(response.status, 'The service rejected the credentials or denied access.')
             if response.status >= 300:
-                raise ValueError(f'The service returned HTTP {response.status}. Check its base URL and API permissions.')
+                raise ServiceError(response.status, f'The service returned HTTP {response.status}. Check its base URL and API permissions.')
             cookie = response.getheader('Set-Cookie')
             if cookie:
                 self.cookie = cookie.split(';', 1)[0]
-            data = response.read(8_000_001)
-            if len(data) > 8_000_000:
+            data = response.read(limit + 1)
+            if len(data) > limit:
                 raise ValueError('The service response exceeds the size limit.')
             return data if raw else json.loads(data)
         finally:

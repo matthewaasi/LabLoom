@@ -9,7 +9,7 @@ from time import time
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree
 
-from adapters import Client, apcups, traffic
+from adapters import Client, ServiceError, apcups, traffic
 
 
 # Stable identifiers are persisted. A leading asterisk marks a default.
@@ -123,6 +123,7 @@ class Reader:
         self.ids = set(selected(config))
         self.values = {}
         self.failures = []
+        self.notes = {}
         self.successes = 0
         key = config.get('key', '')
         self.headers = {'X-Api-Key': key}
@@ -139,6 +140,9 @@ class Reader:
             values = summarize(load())
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ElementTree.ParseError,
                 http.client.HTTPException) as error:
+            reason = 'The request timed out before the service replied.' if isinstance(error, TimeoutError) else str(error) or type(error).__name__
+            for key in keys:
+                self.notes[key] = reason
             self.failures.append(error)
         else:
             self.successes += 1
@@ -151,6 +155,10 @@ def arr(config, r):
     base = '/api/v1' if is_music else '/api/v3'
     include = {'includeMovie': 'true'} if is_movie else (
         {'includeArtist': 'true', 'includeTrack': 'true'} if is_music else {'includeSeries': 'true', 'includeEpisode': 'true'})
+    def listing(path):
+        # Full-library listings can be large and slow on big collections.
+        return r.get(path, limit=64_000_000, timeout=15)
+
     r.source(('health',), lambda: r.get(base + '/health'), lambda data: {'health': len(data)}, probe=True)
 
     def queue_data():
@@ -197,18 +205,18 @@ def arr(config, r):
 
     r.source(('queued', 'imports', 'queue'), queue_data, queue_summary)
     if is_movie:
-        r.source(('missing', 'owned'), lambda: r.get(base + '/movie'), lambda items: {
+        r.source(('missing', 'owned'), lambda: listing(base + '/movie'), lambda items: {
             'missing': sum(item.get('monitored') is True and item.get('hasFile') is False for item in items),
             'owned': sum(item.get('hasFile') is True for item in items)})
     else:
         r.source(('missing',), lambda: r.get(query(base + '/wanted/missing', page=1, pageSize=1, monitored='true')),
                  lambda data: {'missing': data['totalRecords']})
         if is_music:
-            r.source(('owned', 'artists'), lambda: r.get(base + '/artist'), lambda items: {
+            r.source(('owned', 'artists'), lambda: listing(base + '/artist'), lambda items: {
                 'owned': sum(item.get('hasFile') is True for item in items),
                 'artists': sum(item.get('monitored') is True for item in items)})
         else:
-            r.source(('series',), lambda: r.get(base + '/series'),
+            r.source(('series',), lambda: listing(base + '/series'),
                      lambda items: {'series': sum(item.get('monitored') is True for item in items)})
     if 'upcoming' in r.ids:
         first = datetime.now(timezone.utc).date()
@@ -613,10 +621,38 @@ def unifi(config, r):
 
     def wan_health(data):
         wan = next((item for item in data['data'] if item.get('subsystem') == 'wan'), {})
+        latency = wan.get('latency')
+        if isinstance(latency, (int, float)):
+            text = f'{latency:g} ms'
+        else:
+            # Newer Network releases moved link quality into per-uplink uptime statistics.
+            measured = [(name, entry['latency_average']) for name, entry in (wan.get('uptime_stats') or {}).items()
+                        if isinstance(entry, dict) and isinstance(entry.get('latency_average'), (int, float))]
+            text = f'{measured[0][1]:g} ms' if len(measured) == 1 else details(*(f'{name} {value:g} ms' for name, value in measured)) or None
         return {'down_rate': rate(wan.get('rx_bytes-r')), 'up_rate': rate(wan.get('tx_bytes-r')),
-                'latency': f"{wan['latency']} ms" if isinstance(wan.get('latency'), (int, float)) else None,
-                'loss': pct(wan.get('packet_loss')), 'failover': wan.get('failover_state') or wan.get('failover_status')}
-    r.source(('down_rate', 'up_rate', 'latency', 'loss', 'failover'), health, wan_health)
+                'latency': text, 'failover': wan.get('failover_state') or wan.get('failover_status')}
+    r.source(('down_rate', 'up_rate', 'latency', 'failover'), health, wan_health)
+
+    def wan_activity():
+        # Packet loss only exists in the console's aggregated dashboard data on current releases.
+        slug = segment(config.get('legacy_site') or 'default')
+        try:
+            return r.get(f'/proxy/network/v2/api/site/{slug}/aggregated-dashboard?historySeconds=3600&widgets=wan_activity')
+        except ServiceError as error:
+            if error.status == 404:
+                raise ValueError('This console does not serve WAN packet loss through its dashboard endpoint.') from None
+            raise
+
+    def activity_summary(data):
+        groups = (data.get('wan_activity') or {}).get('activity_by_network_group') or {}
+        rows = []
+        for group in groups.values():
+            history = [entry['avg_packet_loss_pct'] for entry in group.get('history', [])
+                       if isinstance(entry, dict) and isinstance(entry.get('avg_packet_loss_pct'), (int, float))]
+            if history:
+                rows.append(pct(history[-1]))
+        return {'loss': details(*rows) or None}
+    r.source(('loss',), wan_activity, activity_summary)
 
 
 def website(config, ids):
@@ -695,9 +731,11 @@ READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittor
 
 
 def collect_metrics(config):
+    """Return (values by label, options, reasons for unavailable fields)."""
     kind = config['kind']
     ids = selected(config)
     options = {}
+    reasons = {}
     if kind == 'link':
         values = website(config, ids)
     elif kind == 'apcups':
@@ -711,4 +749,8 @@ def collect_metrics(config):
             raise reader.failures[0]
         values = reader.values
         options = getattr(reader, 'options', {})
-    return {field['label']: values.get(field['id']) for field in METRICS[kind] if field['id'] in ids}, options
+        reasons = reader.notes
+    result = {field['label']: values.get(field['id']) for field in METRICS[kind] if field['id'] in ids}
+    notes = {field['label']: reasons.get(field['id'], 'The service did not supply this value.')
+             for field in METRICS[kind] if field['id'] in ids and result[field['label']] is None}
+    return result, options, notes

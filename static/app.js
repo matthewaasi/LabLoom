@@ -138,6 +138,7 @@ function card(service) {
   article.append(top);
   if (result.error) article.append(element('p', result.error, 'card-error'));
   const metrics = element('dl');
+  const notes = result.notes || {};
   for (const [name, value] of Object.entries(result.metrics || {})) {
     const metric = element('div');
     const summary = element('dd');
@@ -146,8 +147,11 @@ function card(service) {
       const list = element('ul');
       list.append(...value.map(row => element('li', row)));
       summary.append(list);
+    } else if (value === null || value === undefined) {
+      metric.className = 'metric-unavailable';
+      summary.textContent = notes[name] ? `Unavailable — ${notes[name]}` : 'Unavailable';
     } else {
-      summary.textContent = Array.isArray(value) ? 'None' : value ?? 'Unavailable';
+      summary.textContent = Array.isArray(value) ? 'None' : value;
     }
     metric.append(element('dt', name), summary);
     metrics.append(metric);
@@ -318,8 +322,13 @@ $('#test').onclick = async () => {
     const result = await api('test', values());
     showLibraries(result.options?.libraries);
     const metrics = Object.entries(result.metrics || {});
-    const available = metrics.filter(([, value]) => value !== null).length;
-    status.textContent = result.error || (metrics.length ? `Connected. ${available} of ${metrics.length} selected metrics available.` : 'Connected.');
+    const unavailable = metrics.filter(([, value]) => value === null);
+    let text = result.error || (metrics.length ? `Connected. ${metrics.length - unavailable.length} of ${metrics.length} selected metrics available.` : 'Connected.');
+    if (!result.error && unavailable.length) {
+      text += ' Unavailable: ' + unavailable
+        .map(([name]) => `${name}${result.notes?.[name] ? ` (${result.notes[name]})` : ''}`).join('; ');
+    }
+    status.textContent = text;
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -402,8 +411,8 @@ async function refresh(force = false) {
   refreshing = true;
   try {
     const data = await api('dashboard');
-    const unchanged = JSON.stringify(state.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics])) ===
-      JSON.stringify(data.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics]));
+    const unchanged = JSON.stringify(state.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics, snapshot.notes])) ===
+      JSON.stringify(data.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics, snapshot.notes]));
     state.catalog = data.catalog;
     state.metrics = data.metrics;
     state.options = data.options;

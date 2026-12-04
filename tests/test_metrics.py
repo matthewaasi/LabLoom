@@ -2,20 +2,25 @@
 import unittest
 from unittest.mock import patch
 
-from adapters import CATALOG
+from adapters import CATALOG, ServiceError
 from metrics import METRICS, collect_metrics
 from server import clean, service_view
 
 
-def collect(kind, responses, **settings):
-    config = {'kind': kind, 'url': 'http://lab.test', 'key': 'token', **settings}
+def request_from(responses):
     def request(_self, path, **_kwargs):
         result = responses[path.split('?', 1)[0]]
         if isinstance(result, Exception):
             raise result
         return result
-    with patch('adapters.Client.request', autospec=True, side_effect=request):
-        return collect_metrics(config)
+    return request
+
+
+def collect(kind, responses, **settings):
+    config = {'kind': kind, 'url': 'http://lab.test', 'key': 'token', **settings}
+    with patch('adapters.Client.request', autospec=True, side_effect=request_from(responses)):
+        values, options, _ = collect_metrics(config)
+    return values, options
 
 
 class MetricsTests(unittest.TestCase):
@@ -90,7 +95,7 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(qbit['Download rate'], '1.00 Mbps')
         self.assertEqual(qbit['Active downloads'], 1)
         with patch('metrics.Client.request', side_effect=[{'result': True}, {'result': {'connected': False}}]):
-            deluge, _ = collect_metrics({'kind': 'deluge', 'url': 'http://lab.test'})
+            deluge, _, _ = collect_metrics({'kind': 'deluge', 'url': 'http://lab.test'})
         self.assertEqual(deluge['Daemon connection'], 'Disconnected')
         self.assertIsNone(deluge['Download rate'])
 
@@ -103,7 +108,7 @@ class MetricsTests(unittest.TestCase):
         with patch('metrics.Client.request', side_effect=[{'result': True}, {'result': {
             'connected': True, 'torrents': {}, 'stats': {'download_rate': 1000000, 'upload_rate': 0},
         }}]):
-            deluge, _ = collect_metrics({'kind': 'deluge', 'url': 'http://lab.test', 'metrics': ['rates']})
+            deluge, _, _ = collect_metrics({'kind': 'deluge', 'url': 'http://lab.test', 'metrics': ['rates']})
         self.assertEqual(deluge, {'Download / upload rates': '↓ 8.00 Mbps · ↑ 0.00 Mbps'})
 
     def test_qbittorrent_accepts_both_login_shapes(self):
@@ -133,7 +138,7 @@ class MetricsTests(unittest.TestCase):
         with patch('metrics.Client.request', side_effect=request):
             record = clean({'kind': 'sabnzbd', 'url': 'http://lab.test', 'key': 'secret+key',
                             'metrics': ['queued', 'down_rate', 'queue', 'failed', 'history']})
-            metrics, _ = collect_metrics(record)
+            metrics, _, _ = collect_metrics(record)
         self.assertEqual(metrics['Queued downloads'], 3)
         self.assertEqual(metrics['Download rate'], '8.39 Mbps')
         self.assertEqual(metrics['Queue details'], ['Archive · 45.0%'])
@@ -202,9 +207,50 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(metrics['Offline devices'], 1)
         self.assertIsNone(metrics['WAN download'])
 
+    def test_unifi_reads_modern_wan_latency_and_packet_loss(self):
+        site = '/proxy/network/integration/v1/sites/site'
+        responses = {
+            site + '/devices': {'data': [], 'totalCount': 0},
+            '/proxy/network/api/s/default/stat/health': {'data': [{'subsystem': 'wan', 'rx_bytes-r': 500000, 'tx_bytes-r': 62500,
+                'uptime_stats': {'WAN': {'latency_average': 16.0, 'availability': 100.0}}}]},
+            '/proxy/network/v2/api/site/default/aggregated-dashboard': {'wan_activity': {'activity_by_network_group': {
+                'wan-1': {'history': [{'timestamp': 1, 'avg_packet_loss_pct': 0.0}, {'timestamp': 2, 'avg_packet_loss_pct': 2.0}]}}}},
+        }
+        with patch('adapters.Client.request', autospec=True, side_effect=request_from(responses)):
+            metrics, _, notes = collect_metrics({'kind': 'unifi', 'url': 'http://lab.test', 'key': 'token', 'site_id': 'site',
+                                                 'metrics': ['down_rate', 'up_rate', 'latency', 'loss']})
+        self.assertEqual(metrics['WAN download'], '4.00 Mbps')
+        self.assertEqual(metrics['WAN upload'], '0.50 Mbps')
+        self.assertEqual(metrics['WAN latency'], '16 ms')
+        self.assertEqual(metrics['WAN packet loss'], '2.0%')
+        self.assertEqual(notes, {})
+
+    def test_unifi_packet_loss_explains_missing_dashboard_endpoint(self):
+        site = '/proxy/network/integration/v1/sites/site'
+        responses = {
+            site + '/devices': {'data': [], 'totalCount': 0},
+            '/proxy/network/api/s/default/stat/health': {'data': [{'subsystem': 'wan'}]},
+            '/proxy/network/v2/api/site/default/aggregated-dashboard': ServiceError(404, 'The service returned HTTP 404.'),
+        }
+        with patch('adapters.Client.request', autospec=True, side_effect=request_from(responses)):
+            metrics, _, notes = collect_metrics({'kind': 'unifi', 'url': 'http://lab.test', 'key': 'token', 'site_id': 'site',
+                                                 'metrics': ['latency', 'loss']})
+        self.assertIsNone(metrics['WAN latency'])
+        self.assertEqual(notes['WAN latency'], 'The service did not supply this value.')
+        self.assertIsNone(metrics['WAN packet loss'])
+        self.assertIn('does not serve WAN packet loss', notes['WAN packet loss'])
+
+    def test_unavailable_metrics_carry_the_reason(self):
+        responses = {'/api/v0/application': {'server': {'isConnected': True}},
+                     '/api/v0/transfers/uploads': ValueError('Access denied')}
+        with patch('adapters.Client.request', autospec=True, side_effect=request_from(responses)):
+            metrics, _, notes = collect_metrics({'kind': 'slskd', 'url': 'http://lab.test', 'key': 'token', 'metrics': ['up']})
+        self.assertIsNone(metrics['Active uploads'])
+        self.assertEqual(notes, {'Active uploads': 'Access denied'})
+
     def test_ups_and_website(self):
         with patch('metrics.apcups', return_value={'STATUS': 'ONBATT', 'TONBATT': '12 Seconds', 'NUMXFERS': '1'}):
-            ups, _ = collect_metrics({'kind': 'apcups', 'url': 'tcp://lab.test', 'metrics': ['power', 'on_battery', 'transfers']})
+            ups, _, _ = collect_metrics({'kind': 'apcups', 'url': 'tcp://lab.test', 'metrics': ['power', 'on_battery', 'transfers']})
         self.assertEqual(ups['Time on battery'], '12 Seconds')
         site, _ = collect('link', {'': 503}, metrics=['check', 'latency'])
         self.assertEqual(site['HTTP status'], 'HTTP 503')

@@ -108,8 +108,8 @@ def clean(data, old=None):
 
 def snapshot(record):
     try:
-        metrics, options = collect_metrics(record)
-        return {'status': 'online', 'metrics': metrics, 'options': options, 'checked': time.time()}
+        metrics, options, notes = collect_metrics(record)
+        return {'status': 'online', 'metrics': metrics, 'options': options, 'notes': notes, 'checked': time.time()}
     except ssl.SSLCertVerificationError:
         message = 'Certificate verification failed. Use a trusted certificate or allow an unverified TLS certificate for this integration.'
     except json.JSONDecodeError:

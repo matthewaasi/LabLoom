@@ -19,19 +19,19 @@ class HostStatsTests(unittest.TestCase):
             self.assertEqual(snapshot(record)['status'], 'error')
 
             (root / 'system').write_text('200 100 8388608 6291456\n')
-            metrics, _ = collect_metrics(record)
+            metrics, _, _ = collect_metrics(record)
             self.assertEqual(metrics['CPU usage'], '50.0%')
             self.assertEqual(metrics['RAM used'], '2.0 GiB · 25.0%')
             self.assertIsNone(metrics['Intel iGPU Video'])
 
             (root / 'gpu').write_text('video=0 render=12.25 copy=100 enhance=invalid\n')
-            metrics, _ = collect_metrics(record)
+            metrics, _, _ = collect_metrics(record)
             self.assertEqual(metrics['Intel iGPU Video'], '0.0%')
             self.assertEqual(metrics['Intel iGPU Render/3D'], '12.2%')
 
             old = time.time() - 60
             os.utime(root / 'gpu', (old, old))
-            metrics, _ = collect_metrics(record)
+            metrics, _, _ = collect_metrics(record)
             self.assertIsNone(metrics['Intel iGPU Video'])
             self.assertEqual(metrics['CPU usage'], '50.0%')
 
