@@ -116,7 +116,14 @@ class RawValueTests(unittest.TestCase):
     def collect(self, kind, responses, **settings):
         config = {'kind': kind, 'url': '', 'email': 'you@example.com', 'password': 'secret', **settings}
         raw = {}
-        with patch('emporia.request', side_effect=lambda path, params=None, **_kwargs: responses[path]):
+
+        def respond(path, params=None, **_kwargs):
+            result = responses[path]
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with patch('emporia.request', side_effect=respond):
             collect_metrics(config, raw)
         return raw
 
@@ -126,16 +133,16 @@ class RawValueTests(unittest.TestCase):
         raw = self.collect('emporia_vue', {
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'monitors': [{'device_id': 'V1', 'connected': True}]},
-            '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 111, 'channelUsages': [
-                {'name': 'Main', 'usage': 0.85}]}]}},
+            '/v1/customers/devices/usages': {'device_usages': [{'device_gid': 111, 'channel_usages': [
+                {'channel_id': 'Mains', 'name': 'Main', 'usage': 0.85}]}]},
         })
         self.assertEqual(raw, {'power': 3060.0})
         raw = self.collect('emporia_evse', {
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'evses': [{'device_id': 'E1', 'connected': True, 'charging_rate': 32}]},
             '/v1/customers/evse/control': {'session_active': False},
-            '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 222, 'channelUsages': [
-                {'name': 'Main', 'usage': 0.01}]}]}},
+            '/v1/customers/devices/usages': {'device_usages': [{'device_gid': 222, 'channel_usages': [
+                {'channel_id': 'Mains', 'name': 'Main', 'usage': 0.01}]}]},
         })
         self.assertEqual(raw, {'rate': 32.0, 'power': 36.0})
 

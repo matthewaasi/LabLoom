@@ -703,22 +703,41 @@ def emporia_device(r, device_type, serial, label):
 
 
 def emporia_usage(r, gid):
-    # The legacy usage endpoint reports every channel of a monitor or charger in one call;
-    # per-second kilowatt-hours convert directly to watts.
-    instant = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-    return r.get('/AppAPI', {'apiMethod': 'getDeviceListUsages', 'deviceGids': str(gid), 'instant': instant,
-                             'scale': '1S', 'energyUnit': 'KilowattHours'}, legacy=True)
+    # Usage endpoints report energy accumulated over the scale interval; per-second
+    # kilowatt-hours convert directly to watts. The modern V1 endpoint goes first because
+    # Vue Gen 2 monitors report zeros through the legacy AppAPI path; older accounts that
+    # only serve the legacy shape fall back to it.
+    instant = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    try:
+        return r.get('/v1/customers/devices/usages', {'device_gids': str(gid), 'instant': instant,
+                                                      'scale': 'SECOND', 'energy_unit': 'KILOWATT_HOURS'})
+    except (OSError, ValueError):
+        return r.get('/AppAPI', {'apiMethod': 'getDeviceListUsages', 'deviceGids': str(gid), 'instant': instant,
+                                 'scale': '1S', 'energyUnit': 'KilowattHours'}, legacy=True)
 
 
 def emporia_channels(data, gid):
-    for item in data.get('deviceListUsages', {}).get('devices', []):
-        if str(item.get('deviceGid')) == str(gid):
-            return item.get('channelUsages') or []
+    # Accepts both the V1 (device_usages/channel_usages) and legacy (deviceListUsages) shapes.
+    usages = data.get('device_usages')
+    if usages is None:
+        usages = data.get('deviceListUsages', {}).get('devices', [])
+    for item in usages:
+        if str(item.get('device_gid', item.get('deviceGid'))) == str(gid):
+            return item.get('channel_usages') or item.get('channelUsages') or []
     return []
 
 
+def emporia_channel_name(entry):
+    return str(entry.get('name') or entry.get('display_name') or '')
+
+
+def emporia_is_main(entry):
+    channel_id = str(entry.get('channel_id') or entry.get('channelId') or '')
+    return channel_id.lower() == 'mains' or emporia_channel_name(entry).lower() == 'main'
+
+
 def emporia_main_watts(channels):
-    total = next((entry.get('usage') for entry in channels if str(entry.get('name', '')).lower() == 'main'), None)
+    total = next((entry.get('usage') for entry in channels if emporia_is_main(entry)), None)
     return watts(total * 3600) if isinstance(total, (int, float)) else None
 
 
@@ -735,14 +754,14 @@ def emporia_vue(config, r):
 
     def usage_summary(data):
         channels = emporia_channels(data, gid)
-        total = next((entry.get('usage') for entry in channels if str(entry.get('name', '')).lower() == 'main'), None)
+        total = next((entry.get('usage') for entry in channels if emporia_is_main(entry)), None)
         if isinstance(total, (int, float)):
             r.raw['power'] = round(total * 3600, 1)
         rows = []
         for entry in sorted(channels, key=lambda item: -(item.get('usage') or 0)):
-            name = str(entry.get('name') or f"Circuit {entry.get('channelNum')}")
+            name = emporia_channel_name(entry) or f"Circuit {entry.get('channel_num', entry.get('channelNum'))}"
             power = watts((entry.get('usage') or 0) * 3600) if isinstance(entry.get('usage'), (int, float)) else None
-            if name.lower() != 'main' and power:
+            if not emporia_is_main(entry) and power:
                 rows.append(details(name, power))
         return {'power': emporia_main_watts(channels), 'circuits': rows}
     r.source(('power', 'circuits'), lambda: emporia_usage(r, gid), usage_summary)
@@ -780,7 +799,7 @@ def emporia_evse(config, r):
 
     def power_summary(data):
         channels = emporia_channels(data, gid)
-        total = next((entry.get('usage') for entry in channels if str(entry.get('name', '')).lower() == 'main'), None)
+        total = next((entry.get('usage') for entry in channels if emporia_is_main(entry)), None)
         if isinstance(total, (int, float)):
             r.raw['power'] = round(total * 3600, 1)
         return {'power': emporia_main_watts(channels)}

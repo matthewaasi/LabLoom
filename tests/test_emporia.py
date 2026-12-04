@@ -15,9 +15,18 @@ DEVICES = {'devices': [
 ]}
 
 
+def respond_from(responses):
+    def respond(path, params=None, **_kwargs):
+        result = responses[path]
+        if isinstance(result, Exception):
+            raise result
+        return result
+    return respond
+
+
 def collect(kind, responses, **settings):
     config = {'kind': kind, 'url': '', 'email': 'you@example.com', 'password': 'secret', **settings}
-    with patch('emporia.request', side_effect=lambda path, params=None, **_kwargs: responses[path]):
+    with patch('emporia.request', side_effect=respond_from(responses)):
         values, options, _ = collect_metrics(config)
     return values, options
 
@@ -32,12 +41,12 @@ class ReaderTests(unittest.TestCase):
         metrics, _ = collect('emporia_vue', {
             '/v1/customers/devices': DEVICES,
             '/v1/customers/devices/status': {'monitors': [{'device_id': 'VUE2SERIAL', 'connected': True}]},
-            '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 111, 'channelUsages': [
-                {'name': 'Main', 'usage': 0.85},
-                {'name': 'HVAC', 'usage': 0.4},
-                {'name': '', 'channelNum': 3, 'usage': 0.02},
-                {'name': 'Dryer', 'usage': None},
-            ]}]}},
+            '/v1/customers/devices/usages': {'device_usages': [{'device_gid': 111, 'channel_usages': [
+                {'channel_id': 'Mains', 'name': 'Main', 'usage': 0.85},
+                {'channel_id': 'Branch_2', 'display_name': 'HVAC', 'usage': 0.4},
+                {'channel_id': 'Branch_3', 'usage': 0.02, 'channel_num': 3},
+                {'channel_id': 'Branch_4', 'display_name': 'Dryer', 'usage': None},
+            ]}]},
         })
         self.assertEqual(metrics['Whole-home power'], '3.06 kW')
         self.assertEqual(metrics['Circuit breakdown'], ['HVAC · 1.44 kW', 'Circuit 3 · 72 W'])
@@ -47,10 +56,22 @@ class ReaderTests(unittest.TestCase):
         metrics, _ = collect('emporia_vue', {
             '/v1/customers/devices': DEVICES,
             '/v1/customers/devices/status': {'monitors': [{'device_id': 'VUE2SERIAL', 'connected': False}]},
+            '/v1/customers/devices/usages': emporia.EmporiaError('down'),
             '/AppAPI': ValueError('The request timed out before the service replied.'),
         })
         self.assertEqual(metrics['Monitor connection'], 'Offline')
         self.assertIsNone(metrics['Whole-home power'])
+
+    def test_vue_falls_back_to_legacy_usage_shape(self):
+        metrics, _ = collect('emporia_vue', {
+            '/v1/customers/devices': DEVICES,
+            '/v1/customers/devices/status': {'monitors': [{'device_id': 'VUE2SERIAL', 'connected': True}]},
+            '/v1/customers/devices/usages': emporia.EmporiaError('not served for this account'),
+            '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 111, 'channelUsages': [
+                {'name': 'Main', 'usage': 0.5}, {'name': 'Oven', 'usage': 0.25}]}]}},
+        })
+        self.assertEqual(metrics['Whole-home power'], '1.80 kW')
+        self.assertEqual(metrics['Circuit breakdown'], ['Oven · 900 W'])
 
     def test_evse_reports_status_rate_session_and_power(self):
         metrics, _ = collect('emporia_evse', {
@@ -60,8 +81,8 @@ class ReaderTests(unittest.TestCase):
                                                         'max_charging_rate': 48}]},
             '/v1/customers/evse/control': {'session_active': True, 'energy_delivered': 12.5,
                                            'active_charging_minutes': 95, 'cost': 2.1},
-            '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 222, 'channelUsages': [
-                {'name': 'Main', 'usage': 0.01}]}]}},
+            '/v1/customers/devices/usages': {'device_usages': [{'device_gid': 222, 'channel_usages': [
+                {'channel_id': 'Mains', 'name': 'Main', 'usage': 0.01}]}]},
         })
         self.assertEqual(metrics['Charger status'], 'Charging')
         self.assertEqual(metrics['Charge rate'], '32 A of 48 A max')
@@ -74,7 +95,7 @@ class ReaderTests(unittest.TestCase):
             '/v1/customers/devices/status': {'evses': [{'device_id': 'EVSE0001', 'connected': True,
                                                         'charger_status': 'READY'}]},
             '/v1/customers/evse/control': {'session_active': False},
-            '/AppAPI': {'deviceListUsages': {'devices': []}},
+            '/v1/customers/devices/usages': {'device_usages': []},
         })
         self.assertEqual(metrics['Charger status'], 'Ready')
         self.assertEqual(metrics['Current session'], 'No active session')
@@ -86,7 +107,7 @@ class ReaderTests(unittest.TestCase):
         metrics, _ = collect('emporia_vue', {
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'monitors': [{'device_id': 'VUE2B', 'connected': True}]},
-            '/AppAPI': {'deviceListUsages': {'devices': []}},
+            '/v1/customers/devices/usages': {'device_usages': []},
         }, device_id='VUE2B')
         self.assertEqual(metrics['Monitor connection'], 'Online')
 
