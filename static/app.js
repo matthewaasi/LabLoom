@@ -410,6 +410,15 @@ async function refresh(force = false) {
   }
 }
 
+async function loadVersion() {
+  try {
+    const data = await api('version');
+    $('#version').textContent = 'v' + data.version;
+  } catch {
+    /* Version is a cosmetic detail; the footer brand still shows. */
+  }
+}
+
 async function showSession() {
   const session = await api('session');
   state.session = session.authenticated;
@@ -462,5 +471,6 @@ $('#password-form').onsubmit = async event => {
     $('#password-error').textContent = error.message;
   }
 };
+loadVersion();
 showSession().catch(error => { $('#notice').textContent = error.message; });
 setInterval(refresh, 2000);

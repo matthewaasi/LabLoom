@@ -17,6 +17,7 @@ import time
 from adapters import CATALOG
 from metrics import METRICS, OPTIONS, collect_metrics, selected
 
+VERSION = '1.7'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -182,6 +183,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, icon.read_bytes(), media)
         if path == '/healthz':
             return self.respond(200, {'ok': True})
+        if path == '/api/version':
+            return self.respond(200, {'version': VERSION})
         if path == '/api/session':
             with LOCK:
                 session = {'configured': bool(STATE['password']) or STATE['passwordless'],

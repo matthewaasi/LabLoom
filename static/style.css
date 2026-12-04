@@ -50,3 +50,15 @@ dl .metric-rows {
 .brand .mark {
   background: transparent;
 }
+.footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .4rem;
+  padding: 1.25rem 1rem 1.9rem;
+  color: var(--muted);
+  font-size: .83rem;
+}
+#version {
+  font-weight: 650;
+}

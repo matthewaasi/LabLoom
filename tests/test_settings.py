@@ -55,3 +55,11 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(request.post('/api/settings', {'poll_intervals': {}})[0], 401)
         favicon = Request('/favicon.png', False)
         self.assertEqual(favicon.do_GET(), (200, server.LOGO.read_bytes(), 'image/png'))
+
+    def test_version_is_public_and_matches_release(self):
+        request = Request('/api/version', False)
+        status, payload, content_type = request.do_GET()
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, 'application/json')
+        self.assertEqual(payload, {'version': server.VERSION})
+        self.assertEqual(server.VERSION, '1.7')
