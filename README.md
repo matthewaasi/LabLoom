@@ -66,7 +66,7 @@ Once an Emporia integration is configured, an **Emporia** tab appears in the hea
 
 CPU usage is based on host CPU counter deltas. RAM used is total less available RAM. The Intel collector reports Video and Render/3D utilization, with optional Copy and Video Enhance where the driver provides them. If multiple engines in a class are reported individually, the card shows the busiest one. The collector writes samples about every two seconds and LabLoom expires samples after ten seconds. CPU and RAM remain available without GPU telemetry. If Intel GPU selection needs to be explicit, set `LABLOOM_INTEL_DEVICE=drm:/dev/dri/card0`, substituting the device shown by `intel_gpu_top -L`.
 
-When the Unraid Host integration reports fresh samples, LabLoom pins a banner to the bottom of the screen with live graphs of the last 60 seconds. Choose which graphs appear (CPU, RAM, Intel iGPU) under **Settings → Unraid banner**. The banner keeps its own rolling 60-second window in the browser, so it works with or without the Postgres history.
+When the Unraid Host integration reports fresh samples, LabLoom pins a banner to the bottom of the screen with live graphs of the last 60 seconds. Choose which graphs appear (CPU, RAM, Intel iGPU) under **Settings → Unraid banner**. Each graph's value axis states its unit: CPU and Intel iGPU plot percent of capacity on a fixed 0–100 scale, and the RAM graph plots GiB used against the host's total memory. The banner keeps its own rolling 60-second window in the browser, so it works with or without the Postgres history.
 
 ### Metric history in Postgres (optional)
 

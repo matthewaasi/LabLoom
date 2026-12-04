@@ -20,7 +20,7 @@ import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
 
-VERSION = '1.24'
+VERSION = '1.25'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -236,7 +236,8 @@ class Handler(BaseHTTPRequestHandler):
             graphs = unraid_numeric() if banner else {}
             return self.respond(200, {'services': services, 'catalog': CATALOG, 'metrics': METRICS,
                                       'options': OPTIONS, 'history_enabled': history.enabled(),
-                                      'unraid_graphs': {name: value for name, value in graphs.items() if name in banner}})
+                                      'unraid_graphs': {name: value for name, value in graphs.items() if name in banner},
+                                      'unraid_ram_total': graphs.get('ram_total')})
         if path == '/api/history':
             params = parse_qs(urlsplit(self.path).query)
             service_id = (params.get('id') or [''])[0]

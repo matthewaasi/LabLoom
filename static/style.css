@@ -93,7 +93,7 @@ dl .metric-unavailable dd {
 .banner-graph { width: 260px; height: 56px; color: var(--accent); }
 .banner-graph polyline { fill: none; stroke: currentColor; stroke-width: 1.5; opacity: .9; }
 .banner-value { font-weight: 650; min-width: 3.6em; text-align: right; }
-body.banner-visible main { padding-bottom: 6rem; }
+body.banner-visible main, body.banner-visible .footer { padding-bottom: 6rem; }
 @media (max-width: 575px) { .banner-graph { width: 160px; } #unraid-banner { gap: .6rem; } }
 /* Emporia history viewer */
 .emporia-controls { display: flex; align-items: end; gap: .7rem; flex-wrap: wrap; }

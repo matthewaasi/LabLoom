@@ -18,7 +18,7 @@ const defaults = {
 // Integrations that sign in to a cloud account instead of a service address.
 const cloudKinds = ['emporia_vue', 'emporia_evse'];
 const EMPORIA_LABELS = {emporia_vue: 'Emporia Vue', emporia_evse: 'Emporia EV Charger'};
-const BANNER_LABELS = [['cpu', 'CPU usage'], ['ram', 'RAM used'], ['gpu', 'Intel iGPU']];
+const BANNER_LABELS = [['cpu', 'CPU usage', '%'], ['ram', 'RAM used', 'GiB'], ['gpu', 'Intel iGPU', '%']];
 const PALETTE = ['#a8b3ff', '#5ee08a', '#ffd54a', '#ff8a65', '#4dd0e1', '#f06292', '#aed581', '#ba68c8', '#fff176', '#7986cb'];
 const helpText = {
   unraid: 'Reads CPU, RAM, and Intel graphics metrics from the Unraid host collector. Mount its output at /host-stats.',
@@ -515,6 +515,7 @@ async function refresh(force = false) {
     state.options = data.options;
     state.services = data.services;
     state.historyEnabled = !!data.history_enabled;
+    unraidRamTotal = data.unraid_ram_total > 0 ? data.unraid_ram_total : null;
     pushUnraid(data.unraid_graphs);
     const emporiaReady = data.services.some(item => item.kind in EMPORIA_LABELS);
     $('#tabs').hidden = !emporiaReady;
@@ -607,6 +608,7 @@ $('#tab-emporia').onclick = () => setView('emporia');
 
 // ---- Unraid banner: live 60-second graphs kept in the browser ----
 const unraidBuffers = {};
+let unraidRamTotal = null;
 function pushUnraid(graphs) {
   graphs = graphs || {};
   const now = Date.now();
@@ -619,16 +621,22 @@ function pushUnraid(graphs) {
   renderBanner();
 }
 
-function bannerGraph(points) {
+function bannerGraph(points, unit, ceiling) {
   const width = 260, height = 56;
-  const left = 30, right = 6, top = 6, bottom = 16;
+  const left = 52, right = 6, top = 6, bottom = 16;
   const plotW = width - left - right, plotH = height - top - bottom;
+  // Percent graphs keep a fixed 0–100 scale; absolute graphs (RAM in GiB) scale to the
+  // host total when the server reports it, or to the largest sample otherwise.
+  let scale = ceiling > 0 ? ceiling : 0;
+  if (!scale) for (const [, value] of points) scale = Math.max(scale, value);
+  if (!(scale > 0)) scale = 100;
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.setAttribute('class', 'banner-graph');
-  for (const value of [0, 50, 100]) {
-    const y = top + plotH - (value / 100) * plotH;
+  const fmt = value => scale >= 16 ? Math.round(value) : value.toFixed(1);
+  for (const fraction of [0, 0.5, 1]) {
+    const y = top + plotH - fraction * plotH;
     const grid = document.createElementNS(ns, 'line');
     grid.setAttribute('x1', left); grid.setAttribute('x2', width - right);
     grid.setAttribute('y1', y); grid.setAttribute('y2', y);
@@ -637,13 +645,14 @@ function bannerGraph(points) {
     label.setAttribute('x', left - 4); label.setAttribute('y', y + 4);
     label.setAttribute('text-anchor', 'end');
     label.setAttribute('class', 'emporia-axis');
-    label.textContent = value;
+    // The unit rides on the top gridline so the axis states what it measures.
+    label.textContent = fraction === 1 ? (unit === '%' ? `${fmt(scale)}%` : `${fmt(scale)} ${unit}`) : fmt(scale * fraction);
     svg.append(grid, label);
   }
   if (points.length > 1) {
     const now = points[points.length - 1][0];
     const coords = points.map(([stamp, value]) =>
-      `${(left + plotW - ((now - stamp) / 60_000) * plotW).toFixed(1)},${(top + plotH - (Math.min(100, Math.max(0, value)) / 100) * plotH).toFixed(1)}`);
+      `${(left + plotW - ((now - stamp) / 60_000) * plotW).toFixed(1)},${(top + plotH - (Math.min(scale, Math.max(0, value)) / scale) * plotH).toFixed(1)}`);
     const line = document.createElementNS(ns, 'polyline');
     line.setAttribute('points', coords.join(' '));
     svg.append(line);
@@ -665,12 +674,13 @@ function renderBanner() {
   const cells = BANNER_LABELS.filter(([name]) => (unraidBuffers[name] || []).length > 1);
   host.hidden = !cells.length;
   document.body.classList.toggle('banner-visible', !!cells.length);
-  host.replaceChildren(...cells.map(([name, label]) => {
+  host.replaceChildren(...cells.map(([name, label, unit]) => {
     const buffer = unraidBuffers[name];
+    const last = buffer[buffer.length - 1][1];
     const cell = element('div', undefined, 'banner-cell');
     cell.append(element('span', label, 'banner-label'));
-    cell.append(bannerGraph(buffer));
-    cell.append(element('span', buffer[buffer.length - 1][1].toFixed(1) + '%', 'banner-value'));
+    cell.append(bannerGraph(buffer, unit, name === 'ram' ? unraidRamTotal : 100));
+    cell.append(element('span', unit === '%' ? last.toFixed(1) + '%' : `${last.toFixed(1)} ${unit}`, 'banner-value'));
     return cell;
   }));
 }
@@ -696,6 +706,18 @@ function emporiaWindow() {
   return {resolution, start, end: Date.now() + 60_000};
 }
 
+// The Emporia cloud documents window parameters as YYYY-MM-DDTHH:MM:SSZ; match that
+// shape exactly instead of toISOString()'s millisecond form.
+const emporiaStamp = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+// Usage points normally carry ISO timestamps; accept epoch seconds/milliseconds too so an
+// API shape change cannot silently empty the chart.
+function emporiaPointStamp(value) {
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return value >= 1e12 ? value : value * 1000;
+  return Date.parse(value);
+}
+
 async function loadEmporia() {
   const kinds = [...new Set(state.services.map(item => item.kind).filter(kind => kind in EMPORIA_LABELS))];
   if (!kinds.length || emporia.busy) return;
@@ -704,7 +726,7 @@ async function loadEmporia() {
   try {
     const {resolution, start, end} = emporiaWindow();
     const params = new URLSearchParams({kind: emporia.kind, resolution,
-      start: new Date(start).toISOString(), end: new Date(end).toISOString()});
+      start: emporiaStamp(start), end: emporiaStamp(end)});
     if (emporia.device) params.set('device_id', emporia.device);
     const data = await api('emporia/history?' + params.toString());
     if (data.error) {
@@ -729,7 +751,7 @@ function emporiaBuckets() {
   const buckets = new Map();
   for (const series of emporia.series) {
     for (const point of series.points || []) {
-      const stamp = Date.parse(point.start);
+      const stamp = emporiaPointStamp(point.start);
       if (!Number.isFinite(stamp)) continue;
       const bucket = buckets.get(stamp) || {stamp, total: 0, parts: new Map()};
       const kwh = typeof point.kwh === 'number' ? point.kwh : 0;
@@ -919,7 +941,10 @@ function renderEmporia() {
       ? `${total.toFixed(1)} kWh · ${Math.min(totals.length, 12)}${totals.length > 12 ? '+' : ''} circuits`
       : `${total.toFixed(1)} kWh`;
   }
-  chart.replaceChildren(...(buckets.length ? [emporiaChart(buckets, resolution)] : [element('p', emporia.busy ? 'Loading…' : 'No usage data for this window.', 'field-help')]));
+  const empty = emporia.busy ? 'Loading…'
+    : emporia.series.length ? `Emporia listed ${emporia.series.length} ${emporia.series.length === 1 ? 'circuit' : 'circuits'} but returned no usage points for this window.`
+    : 'No usage data for this window.';
+  chart.replaceChildren(...(buckets.length ? [emporiaChart(buckets, resolution)] : [element('p', empty, 'field-help')]));
   if (totals.length > 1) {
     const list = element('div', undefined, 'circuit-list');
     for (const [name, kwh] of totals) {

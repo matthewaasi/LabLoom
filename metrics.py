@@ -861,7 +861,9 @@ def unraid_samples():
 
 
 def unraid_numeric():
-    """Return numeric originals for the dashboard banner graphs: CPU and RAM percent plus the busiest iGPU engine."""
+    """Return numeric originals for the dashboard banner graphs: CPU and iGPU percent plus
+    RAM used in GiB, along with the host's total memory under 'ram_total' (GiB) so the
+    banner can scale the RAM axis in absolute units."""
     system, _, gpu, _ = unraid_samples()
     values = {}
     try:
@@ -869,7 +871,8 @@ def unraid_numeric():
         if total_ticks > 0 and 0 <= idle_ticks <= total_ticks:
             values['cpu'] = round((1 - idle_ticks / total_ticks) * 100, 1)
         if total_memory > 0 and 0 <= available_memory <= total_memory:
-            values['ram'] = round((total_memory - available_memory) / total_memory * 100, 1)
+            values['ram'] = round((total_memory - available_memory) / 1_048_576, 2)
+            values['ram_total'] = round(total_memory / 1_048_576, 2)
     except ValueError:
         pass
     engines = []
