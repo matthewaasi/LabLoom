@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from adapters import CATALOG, ServiceError
-from metrics import METRICS, collect_metrics
+from metrics import LIST_LIMIT, METRICS, collect_metrics
 from server import clean, service_view
 
 
@@ -247,6 +247,29 @@ class MetricsTests(unittest.TestCase):
             metrics, _, notes = collect_metrics({'kind': 'slskd', 'url': 'http://lab.test', 'key': 'token', 'metrics': ['up']})
         self.assertIsNone(metrics['Active uploads'])
         self.assertEqual(notes, {'Active uploads': 'Access denied'})
+
+    def test_count_metrics_allow_large_service_responses(self):
+        seen = {}
+        def request(_self, path, **kwargs):
+            key = path.split('?', 1)[0]
+            seen[key] = kwargs
+            if 'application' in key:
+                return {'server': {'isConnected': True}}
+            if 'transfer/info' in key:
+                return {'dl_info_speed': 0, 'up_info_speed': 0}
+            if 'maindata' in key:
+                return {'server_state': {'free_space_on_disk': -1}, 'torrents': {}}
+            return []
+        with patch('adapters.Client.request', autospec=True, side_effect=request):
+            collect_metrics({'kind': 'slskd', 'url': 'http://lab.test', 'key': 'token', 'metrics': ['up']})
+            collect_metrics({'kind': 'qbittorrent', 'url': 'http://lab.test', 'username': '', 'password': '',
+                             'metrics': ['space', 'down']})
+            collect_metrics({'kind': 'lidarr', 'url': 'http://lab.test', 'key': 'token', 'metrics': ['artists']})
+        self.assertEqual(seen['/api/v0/transfers/uploads']['limit'], LIST_LIMIT)
+        self.assertEqual(seen['/api/v0/transfers/uploads']['timeout'], 15)
+        self.assertEqual(seen['/api/v2/torrents/info']['limit'], LIST_LIMIT)
+        self.assertEqual(seen['/api/v2/sync/maindata']['limit'], LIST_LIMIT)
+        self.assertEqual(seen['/api/v1/artist']['limit'], LIST_LIMIT)
 
     def test_ups_and_website(self):
         with patch('metrics.apcups', return_value={'STATUS': 'ONBATT', 'TONBATT': '12 Seconds', 'NUMXFERS': '1'}):

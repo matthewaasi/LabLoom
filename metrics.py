@@ -109,6 +109,11 @@ def details(*parts):
     return ' · '.join(str(part) for part in parts if part is not None and part != '')[:500]
 
 
+# Endpoints that only exist as full lists (libraries, torrent queues, slskd transfers)
+# can be large on busy instances; LabLoom reduces them to counts locally.
+LIST_LIMIT = 64_000_000
+
+
 def query(path, **params):
     return path + '?' + urlencode(params)
 
@@ -157,7 +162,7 @@ def arr(config, r):
         {'includeArtist': 'true', 'includeTrack': 'true'} if is_music else {'includeSeries': 'true', 'includeEpisode': 'true'})
     def listing(path):
         # Full-library listings can be large and slow on big collections.
-        return r.get(path, limit=64_000_000, timeout=15)
+        return r.get(path, limit=LIST_LIMIT, timeout=15)
 
     r.source(('health',), lambda: r.get(base + '/health'), lambda data: {'health': len(data)}, probe=True)
 
@@ -272,9 +277,14 @@ def slskd(config, r):
         queue_key = 'queued' if direction == 'Download' else 'queued_uploads'
         values[queue_key] = sum(in_state(item, 'queued') for item in items)
         return values
-    r.source(('down', 'queued', 'failed', 'down_rate', 'rates', 'transfers'), lambda: r.get(root + '/transfers/downloads'),
+    def transfers(direction):
+        # slskd returns every transfer in the direction, including completed history, and offers no
+        # count-only endpoint, so large queues need a bigger allowance than the default.
+        return r.get(f'{root}/transfers/{direction}', limit=LIST_LIMIT, timeout=15)
+
+    r.source(('down', 'queued', 'failed', 'down_rate', 'rates', 'transfers'), lambda: transfers('downloads'),
              lambda users: summarize(users, 'Download'))
-    r.source(('up', 'queued_uploads', 'failed', 'up_rate', 'rates', 'transfers'), lambda: r.get(root + '/transfers/uploads'),
+    r.source(('up', 'queued_uploads', 'failed', 'up_rate', 'rates', 'transfers'), lambda: transfers('uploads'),
              lambda users: summarize(users, 'Upload'))
     if totals:
         r.values.update(torrent_rates(totals.get('Download'), totals.get('Upload'), units))
@@ -303,7 +313,8 @@ def qbittorrent(config, r):
         return torrent_rates(data.get('dl_info_speed'), data.get('up_info_speed'), units) | {
             'received': size(data.get('dl_info_data')), 'sent': size(data.get('up_info_data'))}
     r.source((*rate_fields, 'received', 'sent'), lambda: r.get(base + '/transfer/info'), summary, probe=True)
-    r.source(('space',), lambda: r.get(query(base + '/sync/maindata', rid=0)),
+    # maindata carries every torrent, so disk space needs the larger allowance on busy instances.
+    r.source(('space',), lambda: r.get(query(base + '/sync/maindata', rid=0), limit=LIST_LIMIT),
              lambda data: {'space': size(data['server_state'].get('free_space_on_disk'))})
 
     def torrents(items):
@@ -330,7 +341,7 @@ def qbittorrent(config, r):
         keys.extend(rate_fields)
         for field in rate_fields:
             r.values.pop(field, None)
-    r.source(keys, lambda: r.get(query(base + '/torrents/info', category=category)), torrents)
+    r.source(keys, lambda: r.get(query(base + '/torrents/info', category=category), limit=LIST_LIMIT, timeout=15), torrents)
 
 
 def deluge(config, r):
