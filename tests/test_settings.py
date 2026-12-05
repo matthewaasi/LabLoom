@@ -54,6 +54,14 @@ class SettingsTests(unittest.TestCase):
             submit.assert_called_once_with(server.collect, services[1])
             self.assertNotIn('link', cache)
 
+    def test_collect_failure_clears_the_running_flag(self):
+        # A worker exception must not wedge the integration out of future polling.
+        cache = {'svc': {'checked': 1.0, 'running': True}}
+        with patch.object(server, 'STATE', {'services': []}), patch.object(server, 'CACHE', cache), \
+                patch.object(server.history, 'enabled', side_effect=ValueError('bad port')):
+            server.collect({'id': 'svc', 'kind': 'unraid'})
+        self.assertNotIn('running', cache['svc'])
+
     def test_settings_require_access_and_favicon_is_public(self):
         request = Request('/api/settings', False)
         self.assertEqual(request.do_GET()[0], 401)
@@ -67,7 +75,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content_type, 'application/json')
         self.assertEqual(payload, {'version': server.VERSION})
-        self.assertEqual(server.VERSION, '2.1')
+        self.assertEqual(server.VERSION, '2.2')
 
     def test_unraid_banner_setting_validates_and_persists(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(server, 'DATA', Path(directory)), patch.object(

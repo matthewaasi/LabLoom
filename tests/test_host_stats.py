@@ -1,6 +1,7 @@
 """Unraid host samples must remain independent and expire promptly."""
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import time
 import unittest
@@ -35,6 +36,7 @@ class HostStatsTests(unittest.TestCase):
             self.assertIsNone(metrics['Intel iGPU Video'])
             self.assertEqual(metrics['CPU usage'], '50.0%')
 
+    @unittest.skipUnless(shutil.which('bash'), 'the host collector script needs bash')
     def test_host_collector_samples_kernel_files_and_gpu_engines(self):
         import subprocess
 

@@ -32,7 +32,7 @@ import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
 
-VERSION = '2.1'
+VERSION = '2.2'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -201,16 +201,25 @@ def snapshot(record, raw=None):
 
 
 def collect(record):
-    raw = {} if history.enabled() else None
-    result = snapshot(record, raw=raw)
-    with LOCK:
-        if any(item == record for item in STATE['services']):
-            CACHE[record['id']] = result
-    if raw and result['status'] == 'online':
-        try:
-            history.record(record['id'], record['kind'], raw)
-        except Exception:
-            pass  # the settings dialog surfaces database problems; cards stay up
+    try:
+        raw = {} if history.enabled() else None
+        result = snapshot(record, raw=raw)
+        with LOCK:
+            if any(item == record for item in STATE['services']):
+                CACHE[record['id']] = result
+        if raw and result['status'] == 'online':
+            try:
+                history.record(record['id'], record['kind'], raw)
+            except Exception:
+                pass  # the settings dialog surfaces database problems; cards stay up
+    except Exception as error:
+        # Clear the 'running' flag no matter what happened: a failure here must not
+        # wedge the integration out of future polling. The next schedule() tick retries.
+        print(f'LabLoom collection failed for {record["kind"]}: {error}', file=sys.stderr, flush=True)
+        with LOCK:
+            cached = CACHE.get(record['id'])
+            if isinstance(cached, dict) and cached.get('running'):
+                CACHE[record['id']] = {key: value for key, value in cached.items() if key != 'running'}
 
 
 def service_view(record):
@@ -248,7 +257,7 @@ def schedule():
             if record['kind'] == 'link':  # retired integration; stop polling leftovers from old state files
                 continue
             cached = CACHE.get(record['id'], {})
-            interval = intervals.get(record['kind'], POLL_DEFAULTS[record['kind']])
+            interval = intervals.get(record['kind'], POLL_DEFAULTS.get(record['kind'], 20))
             if cached.get('running') or now - cached.get('checked', 0) < interval:
                 continue
             CACHE[record['id']] = cached | {'running': True}
@@ -332,6 +341,14 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        try:
+            return self.get()
+        except Exception:
+            # A handler fault must still produce a response; without one the client
+            # only sees a dropped connection and cannot tell a server bug from a network issue.
+            return self.respond(500, {'error': 'The server could not complete the request.'})
+
+    def get(self):
         path = urlsplit(self.path).path
         asset = ASSETS.get(path)
         if asset is not None:
@@ -389,10 +406,13 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[A-Za-z0-9_+/-]{1,64}', zone):
                 zone = 'UTC'
             try:
+                device = (params.get('device_id') or [''])[0]
+                if device and not re.fullmatch(r'[a-zA-Z0-9-]{1,80}', device):
+                    raise ValueError('Enter a valid device serial.')
                 payload = history.emporia_series(
                     (params.get('kind') or ['emporia_vue'])[0],
                     (params.get('resolution') or ['HOURS'])[0],
-                    emporia_window(params, 'start'), emporia_window(params, 'end'), zone)
+                    emporia_window(params, 'start'), emporia_window(params, 'end'), zone, device=device or None)
             except ValueError as error:
                 return self.respond(200, {'error': str(error)})
             return self.respond(200, payload)
@@ -426,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
             self.post(urlsplit(self.path).path, data)
         except (ValueError, TypeError, KeyError) as error:
             self.respond(400, {'error': str(error)})
+        except Exception:
+            self.respond(500, {'error': 'The server could not complete the request.'})
 
     def post(self, path, data):
         if path in ('/api/setup', '/api/login'):
@@ -507,9 +529,18 @@ class Handler(BaseHTTPRequestHandler):
             if len(recent) >= 6:
                 return self.respond(429, {'error': 'Too many attempts. Try again in a minute.'})
             ATTEMPTS[address] = recent + [now]
+            credential = existing
+        # PBKDF2 takes a few hundred milliseconds; running it outside the global lock
+        # keeps one visitor's sign-in from stalling every other request. If the stored
+        # password changes mid-flight the attempt fails and the client simply retries.
+        digest = password_hash(password, credential['salt']) if credential else None
+        with LOCK:
             if path == '/api/setup':
+                if STATE['password'] or STATE['passwordless']:
+                    return self.respond(409, {'error': 'LabLoom is already set up.'})
                 self.enable_password(password)
-            elif not existing or not hmac.compare_digest(existing['digest'], password_hash(password, existing['salt'])):
+            elif (credential is None or STATE['password'] is not credential
+                  or not hmac.compare_digest(credential['digest'], digest)):
                 return self.respond(401, {'error': 'Incorrect password.'})
             ATTEMPTS.pop(address, None)
             for token in list(SESSIONS):
@@ -544,7 +575,13 @@ if __name__ == '__main__':
     os.umask(0o077)
     DATA.mkdir(parents=True, exist_ok=True)
     if (DATA / 'dashboard.json').exists():
-        STATE.update(json.loads((DATA / 'dashboard.json').read_text()))
+        try:
+            STATE.update(json.loads((DATA / 'dashboard.json').read_text()))
+        except (ValueError, OSError) as error:
+            # Refuse to start on a corrupt state file: continuing would silently reset
+            # the dashboard and the next save would overwrite the real configuration.
+            print(f'LabLoom could not read {DATA / "dashboard.json"}: {error}', flush=True)
+            sys.exit(1)
     port = int(os.getenv('PORT', '8080'))
     print(f'LabLoom listening on port {port}', flush=True)
     server = Server((os.getenv('LABLOOM_BIND', '0.0.0.0'), port), Handler)

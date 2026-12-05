@@ -97,7 +97,7 @@ function render() {
   const container = $('#groups');
   const term = $('#filter').value.toLowerCase().trim();
   const matches = state.services.filter(service =>
-    [service.name, service.group, state.catalog[service.kind][0]].some(value => value.toLowerCase().includes(term)));
+    [service.name, service.group, state.catalog[service.kind]?.[0] || ''].some(value => value.toLowerCase().includes(term)));
   const online = state.services.filter(service => service.snapshot.status === 'online').length;
   const errors = state.services.filter(service => service.snapshot.status === 'error').length;
   $('#summary').textContent = state.services.length
@@ -151,6 +151,8 @@ function render() {
   }
   const live = new Set(state.services.map(item => item.id));
   for (const id of [...cardCache.keys()]) if (!live.has(id)) cardCache.delete(id);
+  // Sparkline data for removed integrations would otherwise linger in state forever.
+  for (const id of Object.keys(state.series)) if (!live.has(id)) delete state.series[id];
 }
 
 function sparkline(points) {
@@ -596,8 +598,11 @@ async function showSession() {
   state.passwordless = session.passwordless;
   if (!state.session && state.view !== 'overview') setView('overview');
   $('#auth').hidden = state.session;
-  $('#dashboard').hidden = !state.session;
-  $('#emporia-view').hidden = state.session && state.view !== 'emporia';
+  // Each view is shown only when signed in AND it is the active view; otherwise a
+  // logged-out visitor saw the Emporia section under the sign-in form, and signing
+  // back in from the Emporia tab showed the dashboard and Emporia views at once.
+  $('#dashboard').hidden = !state.session || state.view !== 'overview';
+  $('#emporia-view').hidden = !state.session || state.view !== 'emporia';
   $('#actions').hidden = !state.session;
   $('#auth-title').textContent = session.configured ? 'Sign in to LabLoom' : 'Set up LabLoom';
   $('#auth-submit').textContent = session.configured ? 'Sign in' : 'Set password';
@@ -805,6 +810,7 @@ async function loadEmporia() {
   if (!kinds.length || emporia.busy) return;
   if (!kinds.includes(emporia.kind)) emporia.kind = kinds[0];
   emporia.busy = true;
+  let refetch = false;
   try {
     const {resolution, start, end} = emporiaWindow();
     const params = new URLSearchParams({kind: emporia.kind, resolution,
@@ -820,7 +826,12 @@ async function loadEmporia() {
       emporia.error = '';
       emporia.devices = data.devices || [];
       emporia.series = data.series || [];
-      if (!emporia.device && emporia.devices.length) emporia.device = emporia.devices[0].device_id;
+      // With several devices the first fetch is unfiltered; pick the first device and
+      // fetch again so the chart matches what the selector shows.
+      if (!emporia.device && emporia.devices.length > 1) {
+        emporia.device = emporia.devices[0].device_id;
+        refetch = true;
+      }
     }
   } catch (error) {
     emporia.error = error.message;
@@ -828,6 +839,7 @@ async function loadEmporia() {
     emporia.busy = false;
   }
   renderEmporia();
+  if (refetch) loadEmporia();
 }
 
 function emporiaBuckets() {

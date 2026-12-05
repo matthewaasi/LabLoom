@@ -41,7 +41,11 @@ def settings():
         parsed = urlsplit(url)
         if parsed.scheme not in ('postgres', 'postgresql') or not parsed.hostname:
             raise HistoryError('LABLOOM_PG_URL must be a postgres:// connection URL.')
-        return {'host': parsed.hostname, 'port': parsed.port or 5432,
+        try:
+            port = parsed.port or 5432
+        except ValueError:
+            raise HistoryError('LABLOOM_PG_URL contains an invalid port.') from None
+        return {'host': parsed.hostname, 'port': port,
                 'database': (parsed.path or '/labloom').lstrip('/') or 'labloom',
                 'user': parsed.username or '', 'password': parsed.password or ''}
     host = os.getenv('LABLOOM_PG_HOST', '').strip()
@@ -140,17 +144,20 @@ def record(service_id, kind, values):
 
 
 def prune(days):
-    """Delete samples older than the retention window, at most once per hour."""
+    """Delete samples older than the retention window, at most once per hour.
+
+    The clock advances before the delete, so an unreachable database backs off like
+    a healthy one: retrying on every dashboard poll would pile blocked request
+    threads up behind the connect timeout instead."""
     global PRUNED_AT
     if not enabled():
         return
     with LOCK:
         if time() - PRUNED_AT < 3600:
             return
+        PRUNED_AT = time()
     _run("DELETE FROM labloom_samples WHERE captured_at < now() - make_interval(days => :days)",
          {'days': int(days)})
-    with LOCK:
-        PRUNED_AT = time()
 
 
 EMPORIA_RESOLUTIONS = {'HOURS': 'hour', 'DAYS': 'day', 'MONTHS': 'month'}
@@ -159,14 +166,17 @@ EMPORIA_RESOLUTIONS = {'HOURS': 'hour', 'DAYS': 'day', 'MONTHS': 'month'}
 EMPORIA_CHART_KEY = {'emporia_vue': "k.channel LIKE 'circuit:%'", 'emporia_evse': "k.channel = 'power'"}
 
 
-def emporia_series(kind, resolution, start, end, zone='UTC'):
+def emporia_series(kind, resolution, start, end, zone='UTC', device=None):
     """Aggregate recorded Emporia power samples into kWh buckets for the history viewer.
 
     Samples are instantaneous watts captured at polling time, so each bucket's energy
     integrates every sample's power across the time until the next sample, capping any
-    gap at ten minutes so outages do not invent energy. Vue circuits are recorded under
-    'circuit:<name>' keys and the charger's whole-home power under 'power'. Returns the
-    viewer payload: one series per circuit with ISO bucket starts and kWh values.
+    gap at ten minutes so outages do not invent energy; the final sample integrates up
+    to the window's end. Vue circuits are recorded under 'circuit:<name>' keys and the
+    charger's whole-home power under 'power'. Passing `device` restricts the chart to
+    one device serial, and the response lists the devices recorded in the window so the
+    viewer can offer a selector. Returns the viewer payload: one series per circuit
+    with ISO bucket starts and kWh values.
     """
     if kind not in EMPORIA_CHART_KEY:
         raise HistoryError('Choose an Emporia Vue or Emporia EV Charger integration first.')
@@ -175,19 +185,24 @@ def emporia_series(kind, resolution, start, end, zone='UTC'):
         raise HistoryError('Unknown history resolution.')
     if settings() is None:
         raise HistoryError('The Emporia tab charts the Postgres history, which is not configured. Set the LABLOOM_PG_* variables on the container to start recording samples.')
+    window = {'kind': kind, 'start': start, 'end': end}
+    device_filter = ''
+    if device:
+        device_filter = "AND (s.values ->> 'device') = :device "
+        window['device'] = device
     rows = _run(
         'WITH samples AS (SELECT k.channel AS channel, s.captured_at AS captured_at, '
         '(s.values ->> k.channel)::double precision AS watts, '
         'LEAD(s.captured_at) OVER (PARTITION BY k.channel ORDER BY s.captured_at) AS next_at '
         'FROM labloom_samples s '
         'CROSS JOIN LATERAL (SELECT jsonb_object_keys(s.values) AS channel) k '
-        'WHERE s.kind = :kind AND ' + EMPORIA_CHART_KEY[kind] + ' '
+        'WHERE s.kind = :kind AND ' + EMPORIA_CHART_KEY[kind] + ' ' + device_filter +
         'AND s.captured_at >= :start AND s.captured_at < :end) '
         'SELECT channel, date_trunc(:part, captured_at AT TIME ZONE :zone) AS bucket, '
-        'SUM(watts * LEAST(EXTRACT(EPOCH FROM next_at - captured_at), 600)) / 3600000.0 AS kwh '
-        'FROM samples WHERE next_at IS NOT NULL '
+        'SUM(watts * LEAST(EXTRACT(EPOCH FROM COALESCE(next_at, :end) - captured_at), 600)) / 3600000.0 AS kwh '
+        'FROM samples '
         'GROUP BY channel, bucket ORDER BY channel, bucket',
-        {'kind': kind, 'part': part, 'start': start, 'end': end, 'zone': zone})
+        dict(window, part=part, zone=zone))
     series = {}
     for channel, bucket, kwh in rows:
         channel = str(channel)
@@ -199,7 +214,11 @@ def emporia_series(kind, resolution, start, end, zone='UTC'):
         points = series.setdefault(name, [])
         points.append({'start': bucket.isoformat() if hasattr(bucket, 'isoformat') else str(bucket),
                        'kwh': energy})
-    return {'resolution': resolution, 'devices': [],
+    device_rows = _run("SELECT DISTINCT s.values ->> 'device' FROM labloom_samples s "
+                       'WHERE s.kind = :kind AND s.captured_at >= :start AND s.captured_at < :end',
+                       {'kind': kind, 'start': start, 'end': end})
+    devices = sorted({row[0] for row in device_rows if row and row[0]})
+    return {'resolution': resolution, 'devices': [{'device_id': item, 'name': item} for item in devices],
             'series': [{'name': name, 'points': points} for name, points in series.items()]}
 
 

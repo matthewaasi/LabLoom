@@ -19,6 +19,7 @@ class Recorder:
     def __init__(self):
         self.calls = []
         self.rows = []
+        self.device_rows = []
         self.fail_next = None
 
     def driver(self):
@@ -33,6 +34,8 @@ class Recorder:
                 if recorder.fail_next is not None:
                     error, recorder.fail_next = recorder.fail_next, None
                     raise error
+                if 'DISTINCT' in sql:
+                    return recorder.device_rows
                 return recorder.rows if sql.lstrip().upper().startswith(('SELECT', 'WITH')) else []
 
             def close(self):
@@ -55,6 +58,9 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(history.settings(), {'host': 'db.host', 'port': 5432, 'database': 'labloom',
                                                   'user': 'labloom', 'password': 'pw'})
         with patch.dict(os.environ, {'LABLOOM_PG_URL': 'mysql://db/labloom'}, clear=True):
+            with self.assertRaises(history.HistoryError):
+                history.settings()
+        with patch.dict(os.environ, {'LABLOOM_PG_URL': 'postgresql://db:notaport/labloom'}, clear=True):
             with self.assertRaises(history.HistoryError):
                 history.settings()
         with patch.dict(os.environ, CONFIGURED | {'LABLOOM_PG_PORT': 'oops'}, clear=True):
@@ -92,6 +98,31 @@ class HistoryTests(unittest.TestCase):
         deletes = [call for call in recorder.calls if isinstance(call[0], str) and call[0].startswith('DELETE')]
         self.assertEqual(len(deletes), 1)
         self.assertEqual(deletes[0][1], {'days': 30})
+
+    def test_prune_backs_off_after_failure(self):
+        # The hourly slot is consumed by the attempt itself, so an unreachable database
+        # is not retried on every dashboard poll (which would block request threads).
+        connects = []
+
+        class Broken:
+            def __init__(self, **_kwargs):
+                connects.append(1)
+
+            def run(self, sql, **_params):
+                raise RuntimeError('connection refused')
+
+            def close(self):
+                pass
+
+        with patch.dict(os.environ, CONFIGURED, clear=True), \
+                patch.object(history, '_driver', lambda: types.SimpleNamespace(Connection=Broken)):
+            with self.assertRaises(history.HistoryError):
+                history.prune(30)  # the first attempt exhausts its retry and surfaces the failure
+            history.prune(30)      # later polls back off instead of retrying behind the timeout
+            history.prune(30)
+        # One prune ran (initial attempt + the single reconnect retry); the two later
+        # polls were skipped by the backoff.
+        self.assertEqual(len(connects), 2)
 
     def test_series_downsamples_and_averages(self):
         recorder = Recorder()
@@ -194,6 +225,31 @@ class EmporiaSeriesTests(unittest.TestCase):
             payload = history.emporia_series('emporia_evse', 'DAYS', start, start + timedelta(days=1), 'UTC')
         self.assertEqual([series['name'] for series in payload['series']], ['Charging'])
 
+    def test_device_filter_is_parameterized_and_lists_devices(self):
+        recorder = Recorder()
+        recorder.device_rows = [['VUE2SERIAL'], ['EVSE0001']]
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            payload = history.emporia_series('emporia_vue', 'HOURS', None, None, 'UTC', device='VUE2SERIAL')
+        statement, params = next((call[0], call[1]) for call in recorder.calls
+                                 if isinstance(call[0], str) and call[0].startswith('WITH'))
+        self.assertIn("s.values ->> 'device'", statement)
+        self.assertEqual(params['device'], 'VUE2SERIAL')
+        self.assertNotIn('%s', statement)
+        # The selector is fed from the recorded serials, sorted and de-duplicated.
+        self.assertEqual(payload['devices'], [{'device_id': 'EVSE0001', 'name': 'EVSE0001'},
+                                              {'device_id': 'VUE2SERIAL', 'name': 'VUE2SERIAL'}])
+
+    def test_window_integrates_the_last_sample_up_to_its_end(self):
+        # The newest sample has no LEAD row, so it must still contribute energy up to the
+        # window end (capped) instead of being dropped from the chart.
+        recorder = Recorder()
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            history.emporia_series('emporia_vue', 'HOURS', datetime(2026, 12, 4, tzinfo=timezone.utc),
+                                   datetime(2026, 12, 5, tzinfo=timezone.utc), 'UTC')
+        statement = next(call[0] for call in recorder.calls if isinstance(call[0], str) and call[0].startswith('WITH'))
+        self.assertIn('COALESCE(next_at, :end)', statement)
+        self.assertNotIn('WHERE next_at IS NOT NULL', statement)
+
     def test_endpoint_serves_series_and_surfaces_database_problems(self):
         with patch.object(server, 'STATE', {'passwordless': True}), patch.dict(os.environ, {}, clear=True):
             status, payload, _ = Request('/api/emporia/history?kind=emporia_vue&start=2026-12-04T00:00:00Z&end=2026-12-04T01:00:00Z', True).do_GET()
@@ -240,7 +296,7 @@ class RawValueTests(unittest.TestCase):
                 {'name': 'Shop', 'usage': 0.00001}]}]}},
         })
         # Whole-home power plus one raw watts sample per branch circuit for the Emporia tab.
-        self.assertEqual(raw, {'power': 2880.0, 'circuit:Kitchen': 180.0, 'circuit:Shop': 36.0})
+        self.assertEqual(raw, {'device': 'V1', 'power': 2880.0, 'circuit:Kitchen': 180.0, 'circuit:Shop': 36.0})
         raw = self.collect('emporia_evse', {
             '/v1/customers/devices': devices,
             '/v1/customers/devices/status': {'evses': [{'device_id': 'E1', 'connected': True, 'charging_rate': 32}]},
@@ -248,7 +304,7 @@ class RawValueTests(unittest.TestCase):
             '/AppAPI': {'deviceListUsages': {'devices': [{'deviceGid': 222, 'channelUsages': [
                 {'name': 'Main', 'usage': 0.00001}]}]}},
         })
-        self.assertEqual(raw, {'rate': 32.0, 'power': 36.0})
+        self.assertEqual(raw, {'device': 'E1', 'rate': 32.0, 'power': 36.0})
 
 
 if __name__ == '__main__':

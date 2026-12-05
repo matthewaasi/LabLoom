@@ -472,11 +472,16 @@ def plex(config, r):
             if transcode is not None:
                 decisions = [transcode.get('videoDecision'), transcode.get('audioDecision')]
                 decision = 'Transcode' if 'transcode' in decisions else 'Direct Stream' if 'copy' in decisions else None
-            time = item.get('viewOffset')
-            length = item.get('duration')
+            # Coerce each attribute on its own so one odd session value cannot blank
+            # every Plex metric on the card.
+            progress = None
+            try:
+                position, length = float(item.get('viewOffset') or 0), float(item.get('duration') or 0)
+                progress = pct(position / length, 100) if position and length > 0 else None
+            except (TypeError, ValueError):
+                pass
             user = item.find('User')
-            return details(item.get('grandparentTitle'), item.get('title'),
-                           pct(int(time) / int(length), 100) if time and length and int(length) > 0 else None,
+            return details(item.get('grandparentTitle'), item.get('title'), progress,
                            decision, player.get('state') if player is not None else None,
                            user.get('title') if config.get('viewer_details') and user is not None else None,
                            player.get('title') if config.get('viewer_details') and player is not None else None)
@@ -764,6 +769,9 @@ def emporia_power(entry):
 def emporia_vue(config, r):
     device = emporia_device(r, 'MONITOR', config.get('device_id'), 'Vue monitor')
     gid, serial = device['device_gid'], device['device_id']
+    # Record the serial alongside the samples so the history viewer can tell two
+    # Vue monitors apart and filter the chart to a single device.
+    r.raw['device'] = serial
 
     def connection(data):
         monitor = next((item for item in data.get('monitors', []) if item.get('device_id') == serial), None)
@@ -797,6 +805,9 @@ def emporia_vue(config, r):
 def emporia_evse(config, r):
     device = emporia_device(r, 'EV_CHARGER', config.get('device_id'), 'EV charger')
     gid, serial = device['device_gid'], device['device_id']
+    # Record the serial alongside the samples so the history viewer can tell two
+    # chargers apart and filter the chart to a single device.
+    r.raw['device'] = serial
 
     def status(data):
         charger = next((item for item in data.get('evses', []) if item.get('device_id') == serial), None)
