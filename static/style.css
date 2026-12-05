@@ -70,7 +70,7 @@ dl .metric-unavailable dd {
 }
 .spark {
   display: block;
-  width: 120px;
+  width: 150px;
   height: 26px;
   margin-top: .3rem;
   color: var(--accent);
@@ -80,6 +80,10 @@ dl .metric-unavailable dd {
   stroke: currentColor;
   stroke-width: 1.5;
   opacity: .8;
+}
+.spark text {
+  fill: var(--muted);
+  font-size: 8px;
 }
 /* Downloads group: everything turns green while a download is active */
 .card.downloads-active, .card.downloads-active dt, .card.downloads-active dd { color: #5ee08a; }
@@ -93,7 +97,7 @@ dl .metric-unavailable dd {
 .banner-graph { width: 260px; height: 56px; color: var(--accent); }
 .banner-graph polyline { fill: none; stroke: currentColor; stroke-width: 1.5; opacity: .9; }
 .banner-value { font-weight: 650; min-width: 3.6em; text-align: right; }
-body.banner-visible main, body.banner-visible .footer { padding-bottom: 6rem; }
+body.banner-visible main, body.banner-visible .footer { padding-bottom: calc(var(--banner-h, 5rem) + 1rem); }
 @media (max-width: 575px) { .banner-graph { width: 160px; } #unraid-banner { gap: .6rem; } }
 /* Emporia history viewer */
 .emporia-controls { display: flex; align-items: end; gap: .7rem; flex-wrap: wrap; }

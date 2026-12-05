@@ -865,9 +865,11 @@ def unraid_samples():
 
 
 def unraid_numeric():
-    """Return numeric originals for the dashboard banner graphs: CPU and iGPU percent plus
-    RAM used in GiB, along with the host's total memory under 'ram_total' (GiB) so the
-    banner can scale the RAM axis in absolute units."""
+    """Return numeric originals for the dashboard banner graphs, mirroring every plottable
+    Unraid Host card metric: CPU percent, RAM used and available in GiB, and each Intel
+    iGPU engine's percent (video, render, copy, enhance) when the collector reports it.
+    The host's total memory rides along under 'ram_total' (GiB) so the banner can scale
+    the GiB graphs in absolute units."""
     system, _, gpu, _ = unraid_samples()
     values = {}
     try:
@@ -876,21 +878,19 @@ def unraid_numeric():
             values['cpu'] = round((1 - idle_ticks / total_ticks) * 100, 1)
         if total_memory > 0 and 0 <= available_memory <= total_memory:
             values['ram'] = round((total_memory - available_memory) / 1_048_576, 2)
+            values['ram_available'] = round(available_memory / 1_048_576, 2)
             values['ram_total'] = round(total_memory / 1_048_576, 2)
     except ValueError:
         pass
-    engines = []
     for field in gpu:
         engine, _, raw_value = field.partition('=')
         if engine in ('video', 'render', 'copy', 'enhance'):
             try:
                 number = float(raw_value)
                 if 0 <= number <= 100:
-                    engines.append(number)
+                    values[engine] = round(number, 1)
             except ValueError:
                 continue
-    if engines:
-        values['gpu'] = round(max(engines), 1)
     return values
 
 

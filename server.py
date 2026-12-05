@@ -32,7 +32,7 @@ import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
 
-VERSION = '2.0'
+VERSION = '2.1'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -47,7 +47,7 @@ CACHE = {}
 STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_intervals': {}}
 POLL_DEFAULTS = {kind: {'unraid': 2, 'unifi': 4}.get(kind, 20) for kind in CATALOG}
 POLL_MIN, POLL_MAX = 2, 3600
-BANNER_METRICS = ('cpu', 'ram', 'gpu')
+BANNER_METRICS = ('cpu', 'ram', 'ram_available', 'video', 'render', 'copy', 'enhance')
 MAX_POST = 32768
 COMPRESS_MIN = 512  # below this, gzipping costs more than it saves
 
@@ -165,7 +165,7 @@ def clean(data, old=None):
 
 def clean_banner_metrics(value):
     if not isinstance(value, list) or any(item not in BANNER_METRICS for item in value):
-        raise ValueError('Choose Unraid banner graphs from CPU, RAM, and GPU.')
+        raise ValueError('Choose Unraid banner graphs from CPU, RAM used, RAM available, Video, Render/3D, Copy, and Video Enhance.')
     return list(dict.fromkeys(value))
 
 

@@ -18,7 +18,11 @@ const defaults = {
 // Integrations that sign in to a cloud account instead of a service address.
 const cloudKinds = ['emporia_vue', 'emporia_evse'];
 const EMPORIA_LABELS = {emporia_vue: 'Emporia Vue', emporia_evse: 'Emporia EV Charger'};
-const BANNER_LABELS = [['cpu', 'CPU usage', '%'], ['ram', 'RAM used', 'GiB'], ['gpu', 'Intel iGPU', '%']];
+// Every plottable Unraid Host card metric can ride the banner; '%' graphs keep a fixed
+// 0–100 scale while 'GiB' graphs scale against the host's total memory.
+const BANNER_LABELS = [['cpu', 'CPU usage', '%'], ['ram', 'RAM used', 'GiB'], ['ram_available', 'RAM available', 'GiB'],
+  ['video', 'Intel iGPU Video', '%'], ['render', 'Intel iGPU Render/3D', '%'], ['copy', 'Intel iGPU Copy', '%'],
+  ['enhance', 'Intel iGPU Video Enhance', '%']];
 const PALETTE = ['#a8b3ff', '#5ee08a', '#ffd54a', '#ff8a65', '#4dd0e1', '#f06292', '#aed581', '#ba68c8', '#fff176', '#7986cb'];
 const helpText = {
   unraid: 'Reads CPU, RAM, and Intel graphics metrics from the Unraid host collector. Mount its output at /host-stats.',
@@ -150,21 +154,31 @@ function render() {
 }
 
 function sparkline(points) {
-  const width = 120, height = 26;
+  const width = 120, height = 26, gutter = 30;
   const values = points.map(point => point[1]);
   let low = Math.min(...values), high = Math.max(...values);
   if (high === low) high = low + 1;
   const start = points[0][0], end = points[points.length - 1][0] || start + 1;
   const coords = points.map(([stamp, value]) =>
-    `${(((stamp - start) / (end - start)) * width).toFixed(1)},${(height - 2 - ((value - low) / (high - low)) * (height - 4)).toFixed(1)}`);
+    `${(gutter + ((stamp - start) / (end - start)) * width).toFixed(1)},${(height - 2 - ((value - low) / (high - low)) * (height - 4)).toFixed(1)}`);
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('viewBox', `0 0 ${gutter + width} ${height}`);
   svg.setAttribute('class', 'spark');
   svg.setAttribute('aria-hidden', 'true');
+  const format = value => value >= 100 ? Math.round(value) : Number(value.toFixed(1));
+  // The Y axis states the plotted range: the highest sample at the top, the lowest at the
+  // bottom, right-aligned in the gutter beside the line.
+  for (const [value, y] of [[high, 8], [low, height - 1]]) {
+    const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    label.setAttribute('x', gutter - 3);
+    label.setAttribute('y', y);
+    label.setAttribute('text-anchor', 'end');
+    label.textContent = format(value);
+    svg.append(label);
+  }
   const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
   line.setAttribute('points', coords.join(' '));
   const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-  const format = value => value >= 100 ? Math.round(value) : Number(value.toFixed(1));
   title.textContent = `Last 24h · ${format(low)} – ${format(high)}`;
   svg.append(title, line);
   return svg;
@@ -707,9 +721,9 @@ function updateBannerCell(entry) {
   const points = unraidBuffers[entry.name] || [];
   const {left, top} = BANNER_GEO;
   const plotW = BANNER_GEO.width - left - BANNER_GEO.right, plotH = BANNER_GEO.height - top - BANNER_GEO.bottom;
-  // Percent graphs keep a fixed 0–100 scale; absolute graphs (RAM in GiB) scale to the
-  // host total when the server reports it, or to the largest sample otherwise.
-  let scale = entry.name === 'ram' && unraidRamTotal > 0 ? unraidRamTotal : entry.name === 'ram' ? 0 : 100;
+  // Percent graphs keep a fixed 0–100 scale; GiB graphs scale to the host total when the
+  // server reports it, or to the largest sample otherwise.
+  let scale = entry.unit === 'GiB' && unraidRamTotal > 0 ? unraidRamTotal : entry.unit === 'GiB' ? 0 : 100;
   if (!scale) for (const [, value] of points) scale = Math.max(scale, value);
   if (!(scale > 0)) scale = 100;
   if (entry.scale !== scale) {
@@ -728,6 +742,13 @@ function updateBannerCell(entry) {
   }
   const last = points[points.length - 1];
   entry.value.textContent = entry.unit === '%' ? last[1].toFixed(1) + '%' : `${last[1].toFixed(1)} ${entry.unit}`;
+}
+
+// With every graph enabled the banner wraps onto several rows; the page's bottom padding
+// follows its real height so cards and the footer are never hidden behind it.
+if (typeof ResizeObserver !== 'undefined') {
+  const bannerHost = $('#unraid-banner');
+  new ResizeObserver(() => document.body.style.setProperty('--banner-h', `${bannerHost.offsetHeight}px`)).observe(bannerHost);
 }
 
 function renderBanner() {

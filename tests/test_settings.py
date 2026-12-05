@@ -67,17 +67,18 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content_type, 'application/json')
         self.assertEqual(payload, {'version': server.VERSION})
-        self.assertEqual(server.VERSION, '2.0')
+        self.assertEqual(server.VERSION, '2.1')
 
     def test_unraid_banner_setting_validates_and_persists(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(server, 'DATA', Path(directory)), patch.object(
             server, 'STATE', {'passwordless': True, 'services': []},
         ):
             request = Request('/api/settings', True)
-            self.assertEqual(request.do_GET()[1]['unraid_banner'], ['cpu', 'ram', 'gpu'])
-            request.post('/api/settings', {'poll_intervals': {}, 'unraid_banner': ['gpu', 'cpu']})
+            self.assertEqual(request.do_GET()[1]['unraid_banner'],
+                             ['cpu', 'ram', 'ram_available', 'video', 'render', 'copy', 'enhance'])
+            request.post('/api/settings', {'poll_intervals': {}, 'unraid_banner': ['video', 'cpu']})
             disk = json.loads((Path(directory) / 'dashboard.json').read_text())
-            self.assertEqual(disk['unraid_banner'], ['gpu', 'cpu'])
-            self.assertEqual(request.do_GET()[1]['unraid_banner'], ['gpu', 'cpu'])
+            self.assertEqual(disk['unraid_banner'], ['video', 'cpu'])
+            self.assertEqual(request.do_GET()[1]['unraid_banner'], ['video', 'cpu'])
             with self.assertRaises(ValueError):
                 request.post('/api/settings', {'poll_intervals': {}, 'unraid_banner': ['nope']})

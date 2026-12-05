@@ -68,7 +68,7 @@ The charts integrate the watts LabLoom records at each poll into kWh per bucket,
 
 CPU usage is based on host CPU counter deltas. RAM used is total less available RAM. The Intel collector reports Video and Render/3D utilization, with optional Copy and Video Enhance where the driver provides them. If multiple engines in a class are reported individually, the card shows the busiest one. The collector writes samples about every two seconds and LabLoom expires samples after ten seconds. CPU and RAM remain available without GPU telemetry. If Intel GPU selection needs to be explicit, set `LABLOOM_INTEL_DEVICE=drm:/dev/dri/card0`, substituting the device shown by `intel_gpu_top -L`.
 
-When the Unraid Host integration reports fresh samples, LabLoom pins a banner to the bottom of the screen with live graphs of the last 60 seconds. Choose which graphs appear (CPU, RAM, Intel iGPU) under **Settings → Unraid banner**. Each graph's value axis states its unit: CPU and Intel iGPU plot percent of capacity on a fixed 0–100 scale, and the RAM graph plots GiB used against the host's total memory. The banner keeps its own rolling 60-second window in the browser, so it works with or without the Postgres history.
+When the Unraid Host integration reports fresh samples, LabLoom pins a banner to the bottom of the screen with live graphs of the last 60 seconds. Every plottable host metric can be shown: choose from **CPU usage, RAM used, RAM available, Intel iGPU Video, Intel iGPU Render/3D, Intel iGPU Copy, and Intel iGPU Video Enhance** under **Settings → Unraid banner** (the Copy and Video Enhance graphs appear only while the collector reports those engines). Each graph's value axis states its unit: the percent graphs plot on a fixed 0–100 scale, and the GiB graphs scale against the host's total memory. The banner keeps its own rolling 60-second window in the browser, so it works with or without the Postgres history.
 
 ### Metric history in Postgres (optional)
 
@@ -83,7 +83,7 @@ LabLoom normally keeps only the latest snapshot of each service in memory. When 
 
 LabLoom creates its `labloom_samples` table and index on first connection. The **Settings** dialog shows connection status and lets you set retention (1–3650 days, default 90); older samples are pruned about once an hour. A database outage never affects cards — the settings dialog reports the problem instead.
 
-Sparklines need numeric originals, which only some integrations emit today: the Emporia Vue logs whole-home power and every branch circuit's power in watts, and the EV charger logs charge rate and charging power. The Emporia tab charts the Vue's and charger's samples (see above). Other integrations will gain sparklines as their readers report raw values alongside display strings.
+Sparklines need numeric originals, which only some integrations emit today: the Emporia Vue logs whole-home power and every branch circuit's power in watts, and the EV charger logs charge rate and charging power. Each sparkline labels its value axis with the highest and lowest sample in view. The Emporia tab charts the Vue's and charger's samples (see above). Other integrations will gain sparklines as their readers report raw values alongside display strings.
 
 ## Local development
 
@@ -95,7 +95,7 @@ Open **Settings** to configure three separate sections:
 
 - **Polling intervals** — seconds between checks for each integration type. Enter a whole number from 2 to 3600, or leave it blank to use the default. Changes apply to all cards of that type and persist in appdata.
 - **Database (Postgres history)** — retention (1–3650 days, default 90) and a **Test connection** button that verifies the database answers queries.
-- **Unraid banner** — which live graphs the bottom-of-screen banner shows.
+- **Unraid banner** — which live graphs the bottom-of-screen banner shows: CPU usage, RAM used, RAM available, and each Intel iGPU engine the collector reports.
 
 The dashboard checks for new samples every two seconds while open, and **Test connection** runs immediately.
 
