@@ -46,10 +46,46 @@ async function api(path, body) {
   return data;
 }
 
+// The integration catalog, metric specs, and option definitions never change while
+// the server runs, so they are fetched once instead of riding every two-second poll.
+let configPromise = null;
+function loadConfig() {
+  if (!configPromise) {
+    configPromise = api('config').then(data => {
+      state.catalog = data.catalog;
+      state.metrics = data.metrics;
+      state.options = data.options;
+      return data;
+    }).catch(error => {
+      configPromise = null; // a failed fetch retries on the next poll
+      throw error;
+    });
+  }
+  return configPromise;
+}
+
 function button(label, callback) {
   const node = element('button', label);
   node.type = 'button';
   node.onclick = callback;
+  return node;
+}
+
+// Cards are the dashboard's heaviest DOM (metric lists, sparklines). A card is
+// rebuilt only when its own content changes, so a poll that updates one rate
+// no longer tears down and recreates every card on the page.
+const cardCache = new Map();
+function cardSig(service) {
+  const {snapshot: result, ...record} = service;
+  return JSON.stringify([record, result?.status, result?.error, result?.metrics, result?.notes,
+    result?.options, state.manage, !!state.dashboardOrder, state.series[service.id] || null]);
+}
+function recycle(service) {
+  const sig = cardSig(service);
+  const entry = cardCache.get(service.id);
+  if (entry && entry.sig === sig) return entry.node;
+  const node = card(service);
+  cardCache.set(service.id, {sig, node});
   return node;
 }
 
@@ -68,7 +104,7 @@ function render() {
     const section = element('section', undefined, 'group');
     section.append(element('h2', group));
     const grid = element('div', undefined, 'grid');
-    for (const service of matches.filter(item => item.group === group)) grid.append(card(service));
+    for (const service of matches.filter(item => item.group === group)) grid.append(recycle(service));
     section.append(grid);
     nodes.push(section);
   }
@@ -109,6 +145,8 @@ function render() {
     }
     container.append(actions);
   }
+  const live = new Set(state.services.map(item => item.id));
+  for (const id of [...cardCache.keys()]) if (!live.has(id)) cardCache.delete(id);
 }
 
 function sparkline(points) {
@@ -147,6 +185,7 @@ function card(service) {
   if (defaults[service.kind] || cloudKinds.includes(service.kind)) {
     const icon = element('img', undefined, 'badge service-icon');
     icon.alt = '';
+    icon.loading = 'lazy'; // offscreen cards never fetch their icon until scrolled into view
     const vector = ['jellyfin', 'sabnzbd', ...cloudKinds].includes(service.kind);
     icon.src = '/icons/' + service.kind + (vector ? '.svg' : '.png');
     top.append(icon);
@@ -504,15 +543,14 @@ async function loadSeries(force = false) {
 
 let refreshing = false;
 async function refresh(force = false) {
-  if (!state.session || (refreshing && !force)) return;
+  // A hidden tab polls nothing at all; visibilitychange triggers an immediate refresh on return.
+  if (!state.session || document.hidden || (refreshing && !force)) return;
   refreshing = true;
   try {
+    await loadConfig();
     const data = await api('dashboard');
     const unchanged = JSON.stringify(state.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics, snapshot.notes])) ===
       JSON.stringify(data.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics, snapshot.notes]));
-    state.catalog = data.catalog;
-    state.metrics = data.metrics;
-    state.options = data.options;
     state.services = data.services;
     state.historyEnabled = !!data.history_enabled;
     unraidRamTotal = data.unraid_ram_total > 0 ? data.unraid_ram_total : null;
@@ -621,52 +659,75 @@ function pushUnraid(graphs) {
   renderBanner();
 }
 
-function bannerGraph(points, unit, ceiling) {
-  const width = 260, height = 56;
-  const left = 52, right = 6, top = 6, bottom = 16;
-  const plotW = width - left - right, plotH = height - top - bottom;
-  // Percent graphs keep a fixed 0–100 scale; absolute graphs (RAM in GiB) scale to the
-  // host total when the server reports it, or to the largest sample otherwise.
-  let scale = ceiling > 0 ? ceiling : 0;
-  if (!scale) for (const [, value] of points) scale = Math.max(scale, value);
-  if (!(scale > 0)) scale = 100;
+// Banner graph SVG structures persist between polls: each two-second tick only
+// rewrites the polyline points and readout text instead of rebuilding nodes.
+const BANNER_GEO = {width: 260, height: 56, left: 52, right: 6, top: 6, bottom: 16};
+const bannerCells = {};
+let bannerOrder = '';
+
+function createBannerCell(name, label, unit) {
+  const {width, height, left, top} = BANNER_GEO;
+  const plotW = width - left - BANNER_GEO.right, plotH = height - top - BANNER_GEO.bottom;
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.setAttribute('class', 'banner-graph');
-  const fmt = value => scale >= 16 ? Math.round(value) : value.toFixed(1);
+  const labels = [];
   for (const fraction of [0, 0.5, 1]) {
     const y = top + plotH - fraction * plotH;
     const grid = document.createElementNS(ns, 'line');
-    grid.setAttribute('x1', left); grid.setAttribute('x2', width - right);
+    grid.setAttribute('x1', left); grid.setAttribute('x2', width - BANNER_GEO.right);
     grid.setAttribute('y1', y); grid.setAttribute('y2', y);
     grid.setAttribute('class', 'emporia-grid');
-    const label = document.createElementNS(ns, 'text');
-    label.setAttribute('x', left - 4); label.setAttribute('y', y + 4);
-    label.setAttribute('text-anchor', 'end');
-    label.setAttribute('class', 'emporia-axis');
+    const text = document.createElementNS(ns, 'text');
+    text.setAttribute('x', left - 4); text.setAttribute('y', y + 4);
+    text.setAttribute('text-anchor', 'end');
+    text.setAttribute('class', 'emporia-axis');
+    labels.push(text);
+    svg.append(grid, text);
+  }
+  const polyline = document.createElementNS(ns, 'polyline');
+  svg.append(polyline);
+  for (const [text, seconds] of [['-60s', 60], ['-30s', 30], ['now', 0]]) {
+    const node = document.createElementNS(ns, 'text');
+    node.setAttribute('x', left + (1 - seconds / 60) * plotW);
+    node.setAttribute('y', height - 4);
+    node.setAttribute('text-anchor', seconds === 60 ? 'start' : seconds === 0 ? 'end' : 'middle');
+    node.setAttribute('class', 'emporia-axis');
+    node.textContent = text;
+    svg.append(node);
+  }
+  const value = element('span', '', 'banner-value');
+  const cell = element('div', undefined, 'banner-cell');
+  cell.append(element('span', label, 'banner-label'), svg, value);
+  return {name, unit, cell, polyline, labels, value, scale: null};
+}
+
+function updateBannerCell(entry) {
+  const points = unraidBuffers[entry.name] || [];
+  const {left, top} = BANNER_GEO;
+  const plotW = BANNER_GEO.width - left - BANNER_GEO.right, plotH = BANNER_GEO.height - top - BANNER_GEO.bottom;
+  // Percent graphs keep a fixed 0–100 scale; absolute graphs (RAM in GiB) scale to the
+  // host total when the server reports it, or to the largest sample otherwise.
+  let scale = entry.name === 'ram' && unraidRamTotal > 0 ? unraidRamTotal : entry.name === 'ram' ? 0 : 100;
+  if (!scale) for (const [, value] of points) scale = Math.max(scale, value);
+  if (!(scale > 0)) scale = 100;
+  if (entry.scale !== scale) {
+    entry.scale = scale;
+    const fmt = value => scale >= 16 ? Math.round(value) : value.toFixed(1);
     // The unit rides on the top gridline so the axis states what it measures.
-    label.textContent = fraction === 1 ? (unit === '%' ? `${fmt(scale)}%` : `${fmt(scale)} ${unit}`) : fmt(scale * fraction);
-    svg.append(grid, label);
+    entry.labels[0].textContent = fmt(0);
+    entry.labels[1].textContent = fmt(scale * 0.5);
+    entry.labels[2].textContent = entry.unit === '%' ? `${fmt(scale)}%` : `${fmt(scale)} ${entry.unit}`;
   }
   if (points.length > 1) {
     const now = points[points.length - 1][0];
     const coords = points.map(([stamp, value]) =>
       `${(left + plotW - ((now - stamp) / 60_000) * plotW).toFixed(1)},${(top + plotH - (Math.min(scale, Math.max(0, value)) / scale) * plotH).toFixed(1)}`);
-    const line = document.createElementNS(ns, 'polyline');
-    line.setAttribute('points', coords.join(' '));
-    svg.append(line);
-    for (const [label, seconds] of [['-60s', 60], ['-30s', 30], ['now', 0]]) {
-      const text = document.createElementNS(ns, 'text');
-      text.setAttribute('x', left + (1 - seconds / 60) * plotW);
-      text.setAttribute('y', height - 4);
-      text.setAttribute('text-anchor', seconds === 60 ? 'start' : seconds === 0 ? 'end' : 'middle');
-      text.setAttribute('class', 'emporia-axis');
-      text.textContent = label;
-      svg.append(text);
-    }
+    entry.polyline.setAttribute('points', coords.join(' '));
   }
-  return svg;
+  const last = points[points.length - 1];
+  entry.value.textContent = entry.unit === '%' ? last[1].toFixed(1) + '%' : `${last[1].toFixed(1)} ${entry.unit}`;
 }
 
 function renderBanner() {
@@ -674,15 +735,15 @@ function renderBanner() {
   const cells = BANNER_LABELS.filter(([name]) => (unraidBuffers[name] || []).length > 1);
   host.hidden = !cells.length;
   document.body.classList.toggle('banner-visible', !!cells.length);
-  host.replaceChildren(...cells.map(([name, label, unit]) => {
-    const buffer = unraidBuffers[name];
-    const last = buffer[buffer.length - 1][1];
-    const cell = element('div', undefined, 'banner-cell');
-    cell.append(element('span', label, 'banner-label'));
-    cell.append(bannerGraph(buffer, unit, name === 'ram' ? unraidRamTotal : 100));
-    cell.append(element('span', unit === '%' ? last.toFixed(1) + '%' : `${last.toFixed(1)} ${unit}`, 'banner-value'));
-    return cell;
-  }));
+  const order = cells.map(([name]) => name).join(',');
+  if (order !== bannerOrder) {
+    bannerOrder = order;
+    for (const [name, label, unit] of cells) {
+      if (!bannerCells[name]) bannerCells[name] = createBannerCell(name, label, unit);
+    }
+    host.replaceChildren(...cells.map(([name]) => bannerCells[name].cell));
+  }
+  for (const [name] of cells) updateBannerCell(bannerCells[name]);
 }
 
 // ---- Emporia history viewer: charts the Postgres sample history, not the Emporia cloud ----
@@ -977,5 +1038,7 @@ loadVersion();
 showSession().catch(error => { $('#notice').textContent = error.message; });
 setInterval(refresh, 2000);
 setInterval(() => {
-  if (state.view === 'emporia' && state.session && !$('#emporia-view').hidden) loadEmporia();
+  if (state.view === 'emporia' && state.session && !document.hidden && !$('#emporia-view').hidden) loadEmporia();
 }, 30_000);
+// Returning to a hidden tab refreshes immediately instead of waiting for the next tick.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });

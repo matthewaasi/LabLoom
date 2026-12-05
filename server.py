@@ -1,12 +1,23 @@
-"""LabLoom's local dashboard server."""
+"""LabLoom's local dashboard server.
+
+v2.0 performance notes:
+- HTTP/1.1 keep-alive: the dashboard polls every two seconds, so persistent
+  connections remove a TCP handshake (and thread churn) from every poll.
+- Static assets are read into memory once at startup, pre-compressed, and
+  revalidated with ETags, so repeat loads cost a few hundred bytes each.
+- JSON responses are gzipped on the fly when the client accepts them.
+- Static configuration (catalog, metric specs, options) ships once from
+  /api/config instead of riding along on every two-second dashboard poll.
+"""
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import pbkdf2_hmac
+from hashlib import pbkdf2_hmac, sha256
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 from datetime import datetime
+import gzip
 import hmac
 import json
 import os
@@ -14,20 +25,21 @@ import re
 import secrets
 import signal
 import ssl
+import sys
 import time
 
 import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
 
-VERSION = '1.26'
+VERSION = '2.0'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
 ICONS = {f'/icons/{path.name}': path for path in (STATIC / 'icons').iterdir()
          if path.is_file() and path.suffix in ('.png', '.svg')}
 LOCK = Lock()
-WORKERS = ThreadPoolExecutor(max_workers=8)
+WORKERS = ThreadPoolExecutor(max_workers=16)
 SECRET_FIELDS = {'key', 'password', 'username', 'local_username', 'local_password'}
 SESSIONS = {}
 ATTEMPTS = {}
@@ -36,6 +48,46 @@ STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_interval
 POLL_DEFAULTS = {kind: {'unraid': 2, 'unifi': 4}.get(kind, 20) for kind in CATALOG}
 POLL_MIN, POLL_MAX = 2, 3600
 BANNER_METRICS = ('cpu', 'ram', 'gpu')
+MAX_POST = 32768
+COMPRESS_MIN = 512  # below this, gzipping costs more than it saves
+
+
+CSP = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+
+
+class Asset:
+    """A static file held in memory: raw and gzip bodies plus a content ETag."""
+
+    __slots__ = ('body', 'compressed', 'etag', 'media', 'cache')
+
+    def __init__(self, body, media, cache='public, max-age=0, must-revalidate'):
+        self.body = body
+        self.etag = '"' + sha256(body).hexdigest()[:32] + '"'
+        self.media = media
+        self.cache = cache
+        self.compressed = None
+        if media.startswith(('text/', 'application/json', 'image/svg')):
+            compressed = gzip.compress(body, 9)
+            if len(compressed) < len(body):
+                self.compressed = compressed
+
+
+def load_assets():
+    """Read every static file once at startup so requests are served from memory."""
+    assets = {'/': Asset((STATIC / 'index.html').read_bytes(), 'text/html'),
+              '/app.js': Asset((STATIC / 'app.js').read_bytes(), 'text/javascript'),
+              '/style.css': Asset((STATIC / 'style.css').read_bytes(), 'text/css'),
+              '/favicon.png': Asset(LOGO.read_bytes(), 'image/png')}
+    for route, path in ICONS.items():
+        assets[route] = Asset(path.read_bytes(), 'image/svg+xml' if path.suffix == '.svg' else 'image/png')
+    return assets
+
+
+ASSETS = load_assets()
+# The integration catalog never changes while the process runs, so it is serialized once.
+CONFIG = {'catalog': CATALOG, 'metrics': METRICS, 'options': OPTIONS}
+CONFIG_BODY = json.dumps(CONFIG).encode()
+CONFIG_ASSET = Asset(CONFIG_BODY, 'application/json', cache='private, max-age=0, must-revalidate')
 
 
 def clean_poll_intervals(intervals):
@@ -167,6 +219,27 @@ def service_view(record):
     }
 
 
+SWEEP_EVERY = 60
+SWEPT_AT = 0.0
+
+
+def sweep():
+    """Drop expired sessions and stale login-attempt windows at most once a minute.
+
+    Without this, SESSIONS and ATTEMPTS keep entries forever on a long-running
+    instance: expired tokens are only removed during a successful sign-in."""
+    global SWEPT_AT
+    now = time.time()
+    if now - SWEPT_AT < SWEEP_EVERY:
+        return
+    SWEPT_AT = now
+    with LOCK:
+        for token in [key for key, expires in SESSIONS.items() if expires <= now]:
+            del SESSIONS[token]
+        for address in [key for key, attempts in ATTEMPTS.items() if not any(now - stamp < 60 for stamp in attempts)]:
+            del ATTEMPTS[address]
+
+
 def schedule():
     with LOCK:
         now = time.time()
@@ -184,38 +257,85 @@ def schedule():
         history.prune(STATE.get('history_days', history.DEFAULT_DAYS))
     except Exception:
         pass
+    sweep()
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'  # keep-alive: the two-second poller reuses one connection
+    timeout = 75  # idle keep-alive connections release their thread; clients reconnect silently
+    disable_nagle_algorithm = True  # TCP_NODELAY keeps small poll responses off the delayed-ack path
+    server_version = 'LabLoom/' + VERSION
+    sys_version = ''
+
     def log_message(self, *_):
         pass
+
+    def accepts_gzip(self):
+        """True when the client lists gzip without explicitly rejecting it (gzip;q=0)."""
+        for part in self.headers.get('Accept-Encoding', '').split(','):
+            tokens = part.split(';')
+            if tokens[0].strip().lower() != 'gzip':
+                continue
+            if any(parameter.strip().replace(' ', '') == 'q=0' for parameter in tokens[1:]):
+                return False
+            return True
+        return False
 
     def respond(self, status, payload, content_type='application/json', headers=None):
         if content_type == 'application/json':
             payload = json.dumps(payload).encode()
+        encoded = None
+        if content_type != 'image/png' and len(payload) >= COMPRESS_MIN and self.accepts_gzip():
+            encoded = gzip.compress(payload, 6)
+            if len(encoded) >= len(payload):
+                encoded = None
+        body = encoded if encoded is not None else payload
         self.send_response(status)
         self.send_header('Content-Type', content_type)
-        self.send_header('Content-Length', str(len(payload)))
+        self.send_header('Content-Length', str(len(body)))
+        if encoded is not None:
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('Content-Security-Policy', CSP)
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(payload)
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def respond_asset(self, asset):
+        """Serve an in-memory static asset with ETag revalidation and gzip."""
+        not_modified = self.headers.get('If-None-Match', '') == asset.etag
+        self.send_response(304 if not_modified else 200)
+        self.send_header('Content-Type', asset.media)
+        self.send_header('ETag', asset.etag)
+        self.send_header('Cache-Control', asset.cache)
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', CSP)
+        if not_modified:
+            self.end_headers()  # 304 responses carry no body and no Content-Length
+            return
+        compressed = asset.compressed is not None and self.accepts_gzip()
+        body = asset.compressed if compressed else asset.body
+        if compressed:
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        # HEAD follows the GET routes; respond() and respond_asset() omit the body.
+        self.do_GET()
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        files = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
-        if path in files:
-            name, media = files[path]
-            return self.respond(200, (STATIC / name).read_bytes(), media)
-        if path == '/favicon.png':
-            return self.respond(200, LOGO.read_bytes(), 'image/png')
-        if path in ICONS:
-            icon = ICONS[path]
-            media = 'image/svg+xml' if icon.suffix == '.svg' else 'image/png'
-            return self.respond(200, icon.read_bytes(), media)
+        asset = ASSETS.get(path)
+        if asset is not None:
+            return self.respond_asset(asset)
         if path == '/healthz':
             return self.respond(200, {'ok': True})
         if path == '/api/version':
@@ -227,6 +347,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, session)
         if not self.authenticated():
             return self.respond(401, {'error': 'Sign in to continue.'})
+        if path == '/api/config':
+            return self.respond_asset(CONFIG_ASSET)
         if path == '/api/settings':
             with LOCK:
                 overrides = STATE.get('poll_intervals', {}).copy()
@@ -242,8 +364,7 @@ class Handler(BaseHTTPRequestHandler):
                 services = [service_view(item) for item in STATE['services'] if item['kind'] != 'link']
                 banner = STATE.get('unraid_banner', list(BANNER_METRICS))
             graphs = unraid_numeric() if banner else {}
-            return self.respond(200, {'services': services, 'catalog': CATALOG, 'metrics': METRICS,
-                                      'options': OPTIONS, 'history_enabled': history.enabled(),
+            return self.respond(200, {'services': services, 'history_enabled': history.enabled(),
                                       'unraid_graphs': {name: value for name, value in graphs.items() if name in banner},
                                       'unraid_ram_total': graphs.get('ram_total')})
         if path == '/api/history':
@@ -287,12 +408,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            length = int(self.headers.get('Content-Length', '0'))
+        except ValueError:
+            length = -1
+        if not 0 < length <= MAX_POST:
+            if length:
+                # An unread request body would desynchronize a keep-alive connection.
+                self.close_connection = True
+            return self.respond(400, {'error': 'Invalid request length.'})
+        body = self.rfile.read(length)
+        try:
             if self.headers.get_content_type() != 'application/json':
                 return self.respond(415, {'error': 'Expected JSON.'})
-            length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= 32768:
-                return self.respond(400, {'error': 'Invalid request length.'})
-            data = json.loads(self.rfile.read(length))
+            data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError('Expected an object.')
             self.post(urlsplit(self.path).path, data)
@@ -401,6 +529,17 @@ class Handler(BaseHTTPRequestHandler):
         SESSIONS.clear()
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64  # room for bursts of concurrent pollers instead of a 5-deep backlog
+
+    def handle_error(self, request, client_address):
+        # Idle keep-alive timeouts and clients hanging up are normal traffic, not bugs.
+        if isinstance(sys.exc_info()[1], (TimeoutError, ConnectionError)):
+            return
+        super().handle_error(request, client_address)
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     DATA.mkdir(parents=True, exist_ok=True)
@@ -408,7 +547,7 @@ if __name__ == '__main__':
         STATE.update(json.loads((DATA / 'dashboard.json').read_text()))
     port = int(os.getenv('PORT', '8080'))
     print(f'LabLoom listening on port {port}', flush=True)
-    server = ThreadingHTTPServer((os.getenv('LABLOOM_BIND', '0.0.0.0'), port), Handler)
+    server = Server((os.getenv('LABLOOM_BIND', '0.0.0.0'), port), Handler)
 
     # The kernel ignores default-action signals for PID 1, so without a handler
     # docker stop would only kill the container after the SIGKILL grace period.

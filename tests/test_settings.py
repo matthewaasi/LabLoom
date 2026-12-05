@@ -12,12 +12,17 @@ class Request(server.Handler):
     def __init__(self, path, authenticated):
         self.path = path
         self.is_authenticated = authenticated
+        self.headers = {}
+        self.command = 'GET'
 
     def authenticated(self):
         return self.is_authenticated
 
     def respond(self, status, payload, content_type='application/json', headers=None):
         return status, payload, content_type
+
+    def respond_asset(self, asset):
+        return 200, asset.body, asset.media
 
 
 class SettingsTests(unittest.TestCase):
@@ -62,7 +67,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content_type, 'application/json')
         self.assertEqual(payload, {'version': server.VERSION})
-        self.assertEqual(server.VERSION, '1.26')
+        self.assertEqual(server.VERSION, '2.0')
 
     def test_unraid_banner_setting_validates_and_persists(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(server, 'DATA', Path(directory)), patch.object(
