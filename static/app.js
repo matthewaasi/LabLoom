@@ -717,8 +717,11 @@ function createBannerCell(name, label, unit) {
     svg.append(node);
   }
   const value = element('span', '', 'banner-value');
+  const row = element('div', undefined, 'banner-row');
   const cell = element('div', undefined, 'banner-cell');
-  cell.append(element('span', label, 'banner-label'), svg, value);
+  // The label rides above the graph instead of beside it; the value stays with the plot.
+  cell.append(element('span', label, 'banner-label'), row);
+  row.append(svg, value);
   return {name, unit, cell, polyline, labels, value, scale: null};
 }
 
@@ -789,7 +792,10 @@ function emporiaRanges() {
 }
 
 function emporiaWindow() {
-  const [resolution, start] = emporia.drill || emporiaRanges()[emporia.preset];
+  // A drill is an object, a preset is an [resolution, start] pair; never destructure
+  // the object directly or array destructuring throws "is not iterable".
+  const drill = emporia.drill;
+  const [resolution, start] = drill ? [drill.resolution, drill.start] : emporiaRanges()[emporia.preset];
   return {resolution, start, end: Date.now() + 60_000};
 }
 
