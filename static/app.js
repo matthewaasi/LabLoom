@@ -559,8 +559,10 @@ async function loadSeries(force = false) {
 
 let refreshing = false;
 async function refresh(force = false) {
-  // A hidden tab polls nothing at all; visibilitychange triggers an immediate refresh on return.
-  if (!state.session || document.hidden || (refreshing && !force)) return;
+  // Polling continues while the tab is hidden so a backgrounded page still tracks
+  // the server; visibilitychange triggers an immediate refresh on return because
+  // browsers throttle hidden-tab timers.
+  if (!state.session || (refreshing && !force)) return;
   refreshing = true;
   try {
     await loadConfig();
@@ -1077,7 +1079,7 @@ loadVersion();
 showSession().catch(error => { $('#notice').textContent = error.message; });
 setInterval(refresh, 2000);
 setInterval(() => {
-  if (state.view === 'emporia' && state.session && !document.hidden && !$('#emporia-view').hidden) loadEmporia();
+  if (state.view === 'emporia' && state.session && !$('#emporia-view').hidden) loadEmporia();
 }, 30_000);
 // Returning to a hidden tab refreshes immediately instead of waiting for the next tick.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
