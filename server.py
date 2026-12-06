@@ -14,7 +14,7 @@ from hashlib import pbkdf2_hmac, sha256
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 from datetime import datetime
 import gzip
@@ -32,7 +32,7 @@ import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
 
-VERSION = '2.3'
+VERSION = '2.4'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -593,8 +593,21 @@ if __name__ == '__main__':
 
     signal.signal(signal.SIGTERM, request_shutdown)
     signal.signal(signal.SIGINT, request_shutdown)
+
+    # Collection must not depend on an open dashboard: this background tick runs the
+    # same schedule() pass a browser poll triggers, so integrations keep sampling and
+    # Postgres keeps recording 24/7 while the process runs. schedule() is LOCK-guarded
+    # and throttled per integration, so a concurrent /api/dashboard call is harmless.
+    stop_ticker = Event()
+
+    def ticker():
+        while not stop_ticker.wait(1.0):
+            schedule()
+
+    Thread(target=ticker, daemon=True, name='labloom-scheduler').start()
     try:
         server.serve_forever()
     finally:
+        stop_ticker.set()
         print('LabLoom shutting down', flush=True)
         WORKERS.shutdown(wait=False, cancel_futures=True)

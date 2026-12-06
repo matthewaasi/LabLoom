@@ -75,7 +75,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content_type, 'application/json')
         self.assertEqual(payload, {'version': server.VERSION})
-        self.assertEqual(server.VERSION, '2.3')
+        self.assertEqual(server.VERSION, '2.4')
 
     def test_unraid_banner_setting_validates_and_persists(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(server, 'DATA', Path(directory)), patch.object(
