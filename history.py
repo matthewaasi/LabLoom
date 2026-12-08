@@ -236,10 +236,18 @@ WITH samples AS (
     UNION ALL
     SELECT values, edge, EXTRACT(EPOCH FROM t1 - edge)::float8 FROM edges WHERE t1 > edge
 )
-SELECT k.channel, stamp, SUM(k.watts::float8 * seconds) / 3600000.0, p.values -> 'labels' ->> k.channel AS label
+SELECT k.channel, stamp, SUM(k.watts::float8 * seconds) / 3600000.0,
+       p.values -> 'labels' ->> k.channel AS label, p.values ->> 'device' AS serial,
+       CASE WHEN k.channel LIKE 'circuit:%' THEN ARRAY(
+           SELECT branch.key
+           FROM jsonb_each(p.values) branch
+           WHERE branch.key LIKE 'branch:%'
+             AND jsonb_typeof(branch.value) = 'number'
+           ORDER BY branch.key
+       ) END AS overlapping
 FROM pieces p CROSS JOIN LATERAL jsonb_each(p.values) k(channel, watts)
 WHERE {EMPORIA_CHART_KEY[kind]} AND jsonb_typeof(k.watts) = 'number'
-GROUP BY k.channel, stamp, label ORDER BY stamp, k.channel
+GROUP BY k.channel, stamp, label, serial, overlapping ORDER BY stamp, k.channel
 """.strip(), params)
 
 
@@ -293,11 +301,32 @@ def emporia_series(kind, resolution, start, end, zone='UTC', device=None):
     if start is not None and device not in devices:
         device = devices[0] if devices else None
     rows = window_rows(chart_rows, kind, start, end, part, zone, device)
+    channels_by_label = {}
+    if kind == 'emporia_vue':
+        for channel, _, _, *metadata in rows:
+            if len(metadata) < 2:
+                continue
+            label, serial = metadata[:2]
+            if channel.startswith('branch:') and serial and label:
+                channels_by_label.setdefault((serial, label), set()).add(channel)
+
     totals = {}
     names = {}
-    for channel, bucket, kwh, *labels in rows:
+    for channel, bucket, kwh, *metadata in rows:
+        label, serial, overlapping = (metadata + [None, None, None])[:3]
         name = 'Charging' if kind == 'emporia_evse' else channel.removeprefix('circuit:')
-        names[channel] = (labels and labels[0]) or name
+        # Use the whole chart window to resolve legacy names, including cached days.
+        # Keep ambiguous names separate and prefer the hardware reading within a sample.
+        if kind == 'emporia_vue' and channel.startswith('circuit:'):
+            candidates = channels_by_label.get((serial, name), ())
+            if len(candidates) == 1:
+                channel = next(iter(candidates))
+                if channel in (overlapping or ()):
+                    continue
+        if label:
+            names[channel] = label
+        else:
+            names.setdefault(channel, name)
         points = totals.setdefault(channel, {})
         points[bucket] = points.get(bucket, 0.0) + float(kwh)
     series = []

@@ -241,6 +241,29 @@ class EmporiaSeriesTests(unittest.TestCase):
         self.assertEqual(payload['devices'], [{'device_id': 'EVSE0001', 'name': 'EVSE0001'},
                                               {'device_id': 'VUE2SERIAL', 'name': 'VUE2SERIAL'}])
 
+    def test_reconciles_only_unambiguous_circuits_on_the_same_monitor(self):
+        start = datetime(2024, 12, 4, tzinfo=timezone.utc)
+        next_day = start + timedelta(days=1)
+        rows = [
+            ('circuit:Servers', start, 5.0, None, 'V1', []),
+            ('circuit:Servers', next_day, 2.0, None, 'V1', []),
+            ('circuit:Servers', next_day, 3.0, None, 'V1', ['branch:15']),
+            ('branch:15', next_day, 3.0, 'Servers', 'V1', None),
+            ('circuit:Office', start, 4.0, None, 'V1', []),
+            ('branch:16', next_day, 1.0, 'Office', 'V1', None),
+            ('branch:17', next_day, 2.0, 'Office', 'V1', None),
+            ('circuit:Shop', start, 6.0, None, 'V1', []),
+            ('branch:2', next_day, 7.0, 'Shop', 'V2', None),
+        ]
+        with patch.dict(os.environ, CONFIGURED, clear=True), \
+                patch.object(history, 'chart_rows', side_effect=[rows[:1], rows[1:]]), \
+                patch.object(history, 'device_rows', return_value=[]):
+            payload = history.emporia_series('emporia_vue', 'DAYS', start, next_day + timedelta(days=1))
+        values = {series['name']: [point['kwh'] for point in series['points']] for series in payload['series']}
+        self.assertEqual(values, {'Servers': [5.0, 5.0], 'Office (circuit:Office)': [4.0],
+                                  'Office (16)': [1.0], 'Office (17)': [2.0],
+                                  'Shop (circuit:Shop)': [6.0], 'Shop (2)': [7.0]})
+
     def test_window_integrates_the_last_sample_up_to_its_end(self):
         # The newest sample has no LEAD row, so it must still contribute energy up to the
         # window end (capped) instead of being dropped from the chart.
