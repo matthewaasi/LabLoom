@@ -5,7 +5,9 @@ import json
 import math
 import os
 from pathlib import Path
-from time import time
+from threading import BoundedSemaphore
+from contextlib import nullcontext
+from time import time, monotonic
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree
 
@@ -122,6 +124,8 @@ def details(*parts):
 # Endpoints that only exist as full lists (libraries, torrent queues, slskd transfers)
 # can be large on busy instances; LabLoom reduces them to counts locally.
 LIST_LIMIT = 64_000_000
+LARGE_READS = BoundedSemaphore(2)
+INVENTORY_TTL = 300
 
 
 def query(path, **params):
@@ -135,6 +139,7 @@ def segment(value):
 class Reader:
     def __init__(self, config):
         self.client = Client(config)
+        self.runtime = {}
         self.ids = set(selected(config))
         self.values = {}
         self.raw = {}  # numeric originals for history logging, keyed by metric id
@@ -149,14 +154,26 @@ class Reader:
             kwargs['headers'] = self.headers
         return self.client.request(path, **kwargs)
 
-    def source(self, keys, load, summarize, *, probe=False):
+    def source(self, keys, load, summarize, *, probe=False, inventory=False, large=False):
         if not probe and self.ids.isdisjoint(keys):
             return
         try:
-            values = summarize(load())
+            cached = self.runtime.get(keys) if inventory else None
+            if cached and cached[0] > monotonic():
+                values = cached[1]
+            else:
+                with LARGE_READS if large else nullcontext():
+                    values = summarize(load())
+                if inventory:
+                    self.runtime[keys] = (monotonic() + INVENTORY_TTL, values)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ElementTree.ParseError,
                 http.client.HTTPException) as error:
-            reason = 'The request timed out before the service replied.' if isinstance(error, TimeoutError) else str(error) or type(error).__name__
+            if isinstance(error, TimeoutError):
+                reason = 'The request timed out before the service replied.'
+            elif isinstance(error, (OSError, http.client.HTTPException, UnicodeError)):
+                reason = 'The service request failed. Check the address and connection.'
+            else:
+                reason = str(error) or type(error).__name__
             for key in keys:
                 self.notes[key] = reason
             self.failures.append(error)
@@ -223,17 +240,17 @@ def arr(config, r):
     if is_movie:
         r.source(('missing', 'owned'), lambda: listing(base + '/movie'), lambda items: {
             'missing': sum(item.get('monitored') is True and item.get('hasFile') is False for item in items),
-            'owned': sum(item.get('hasFile') is True for item in items)})
+            'owned': sum(item.get('hasFile') is True for item in items)}, inventory=True, large=True)
     else:
         r.source(('missing',), lambda: r.get(query(base + '/wanted/missing', page=1, pageSize=1, monitored='true')),
                  lambda data: {'missing': data['totalRecords']})
         if is_music:
             r.source(('owned', 'artists'), lambda: listing(base + '/artist'), lambda items: {
                 'owned': sum(item.get('hasFile') is True for item in items),
-                'artists': sum(item.get('monitored') is True for item in items)})
+                'artists': sum(item.get('monitored') is True for item in items)}, inventory=True, large=True)
         else:
             r.source(('series',), lambda: listing(base + '/series'),
-                     lambda items: {'series': sum(item.get('monitored') is True for item in items)})
+                     lambda items: {'series': sum(item.get('monitored') is True for item in items)}, inventory=True, large=True)
     if 'upcoming' in r.ids:
         first = datetime.now(timezone.utc).date()
         last = first + timedelta(days=7)
@@ -294,9 +311,9 @@ def slskd(config, r):
         return r.get(f'{root}/transfers/{direction}', limit=LIST_LIMIT, timeout=15)
 
     r.source(('down', 'queued', 'failed', 'down_rate', 'rates', 'transfers'), lambda: transfers('downloads'),
-             lambda users: summarize(users, 'Download'))
+             lambda users: summarize(users, 'Download'), large=True)
     r.source(('up', 'queued_uploads', 'failed', 'up_rate', 'rates', 'transfers'), lambda: transfers('uploads'),
-             lambda users: summarize(users, 'Upload'))
+             lambda users: summarize(users, 'Upload'), large=True)
     if totals:
         r.values.update(torrent_rates(totals.get('Download'), totals.get('Upload'), units))
     if len(results) == 2:
@@ -324,10 +341,6 @@ def qbittorrent(config, r):
         return torrent_rates(data.get('dl_info_speed'), data.get('up_info_speed'), units) | {
             'received': size(data.get('dl_info_data')), 'sent': size(data.get('up_info_data'))}
     r.source((*rate_fields, 'received', 'sent'), lambda: r.get(base + '/transfer/info'), summary, probe=True)
-    # maindata carries every torrent, so disk space needs the larger allowance on busy instances.
-    r.source(('space',), lambda: r.get(query(base + '/sync/maindata', rid=0), limit=LIST_LIMIT),
-             lambda data: {'space': size(data['server_state'].get('free_space_on_disk'))})
-
     def torrents(items):
         def count(*states):
             return sum(item.get('state') in states for item in items)
@@ -352,7 +365,24 @@ def qbittorrent(config, r):
         keys.extend(rate_fields)
         for field in rate_fields:
             r.values.pop(field, None)
-    r.source(keys, lambda: r.get(query(base + '/torrents/info', category=category), limit=LIST_LIMIT, timeout=15), torrents)
+    live = None
+
+    def disk_space(data):
+        nonlocal live
+        # A full sync also supplies torrent states. Only retain the small summaries.
+        if data.get('full_update') and isinstance(data.get('torrents'), dict) and not r.ids.isdisjoint(keys):
+            items = [item for item in data['torrents'].values() if not category or item.get('category') == category]
+            if all('state' in item for item in items):
+                live = torrents(items)
+        return {'space': size(data['server_state'].get('free_space_on_disk'))}
+
+    r.source(('space',), lambda: r.get(query(base + '/sync/maindata', rid=0), limit=LIST_LIMIT),
+             disk_space, inventory=True, large=True)
+    if live is not None:
+        r.values.update(live)
+    else:
+        r.source(keys, lambda: r.get(query(base + '/torrents/info', category=category), limit=LIST_LIMIT, timeout=15),
+                 torrents, large=True)
 
 
 def deluge(config, r):
@@ -504,7 +534,7 @@ def plex(config, r):
                 count = None
             output.append(details(section.get('title'), count if count is not None else 'Unavailable'))
         return output
-    r.source(('libraries',), libraries, lambda rows: {'libraries': rows})
+    r.source(('libraries',), libraries, lambda rows: {'libraries': rows}, inventory=True)
     r.source(('recent',), lambda: get('/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=5'),
              lambda root: {'recent': [details(item.get('grandparentTitle'), item.get('title')) for item in list(root)[:5]]})
 
@@ -640,10 +670,25 @@ def unifi(config, r):
         legacy = '/proxy/network/api/s/' + slug + '/stat/health'
         if config.get('local_username'):
             # A local, view-only controller account can read classic Network health.
-            reader = Reader(config)
-            reader.get('/api/auth/login', method='POST', raw=True, headers={'Content-Type': 'application/json'},
-                       body=json.dumps({'username': config['local_username'], 'password': config.get('local_password', '')}))
-            return reader.get(legacy, headers={})
+            client = Client(config)
+            try:
+                cookie, expires = r.runtime.get('unifi_session', ('', 0))
+                if cookie and expires > monotonic():
+                    client.cookie = cookie
+                    try:
+                        return client.request(legacy)
+                    except ServiceError as error:
+                        if error.status not in (401, 403):
+                            raise
+                        r.runtime.pop('unifi_session', None)
+                        client.cookie = ''
+                client.request('/api/auth/login', method='POST', raw=True, headers={'Content-Type': 'application/json'},
+                               body=json.dumps({'username': config['local_username'], 'password': config.get('local_password', '')}))
+                result = client.request(legacy)
+                r.runtime['unifi_session'] = (client.cookie, monotonic() + 900)
+                return result
+            finally:
+                client.close()
         return r.get(legacy)
 
     def wan_health(data):
@@ -686,11 +731,12 @@ class EmporiaReader(Reader):
     """Reads the Emporia cloud with account sign-in tokens instead of a service URL."""
 
     def __init__(self, config):
-        super().__init__(config)
+        super().__init__(dict(config, url='https://' + emporia.API_HOST, allow_self_signed=False))
         self.credentials = (config.get('email', ''), config.get('password', ''))
 
     def get(self, path, params=None, *, legacy=False):
-        return emporia.request(path, params, email=self.credentials[0], password=self.credentials[1], legacy=legacy)
+        return emporia.request(path, params, email=self.credentials[0], password=self.credentials[1], legacy=legacy,
+                               client=self.client)
 
 
 def emporia_device(r, device_type, serial, label):
@@ -757,13 +803,34 @@ def emporia_is_mains(entry):
     # Matches the combined Mains channel and its split-phase legs (Mains_A/B/C), which
     # would otherwise duplicate whole-home power inside the circuit list.
     channel_id = str(entry.get('channel_id') or entry.get('channelId') or '')
-    return channel_id.lower().startswith('mains') or emporia_channel_name(entry).lower() == 'main'
+    return channel_id.lower().startswith('mains') or emporia_channel_name(entry).lower() in ('main', 'mains')
 
 
 def emporia_power(entry):
     # Kilowatt-hours accumulated over the one-second scale, converted to watts.
     usage = entry.get('usage')
     return usage * 3_600_000 if isinstance(usage, (int, float)) else None
+
+
+def mains_power(channels):
+    legs = {}
+    named_total = None
+    for entry in channels:
+        channel = str(entry.get('channel_id') or entry.get('channelId') or '').lower()
+        power = emporia_power(entry)
+        if power is None or not math.isfinite(power):
+            continue
+        if channel in ('mains_a', 'mains_b', 'mains_c'):
+            legs[channel] = power
+        elif channel == 'mains':
+            return power
+        elif not channel.startswith('mains') and emporia_is_mains(entry):
+            named_total = power
+    if named_total is not None:
+        return named_total
+    if 'mains_a' in legs and 'mains_b' in legs:
+        return sum(legs.values())
+    return None
 
 
 def emporia_vue(config, r):
@@ -783,7 +850,7 @@ def emporia_vue(config, r):
     def usage_summary(data):
         channels = emporia_channels(data, gid)
         rows = []
-        for entry in sorted(channels, key=lambda item: -(item.get('usage') or 0)):
+        for index, entry in enumerate(channels):
             if emporia_is_mains(entry):
                 continue
             raw_power = emporia_power(entry)
@@ -791,14 +858,21 @@ def emporia_vue(config, r):
             if not power:
                 continue
             name = emporia_channel_name(entry) or f"Circuit {entry.get('channel_num', entry.get('channelNum'))}"
-            rows.append(details(name, power))
-            # Per-circuit history for the Emporia tab, which charts the Postgres samples.
-            if isinstance(raw_power, (int, float)):
-                r.raw['circuit:' + name] = round(raw_power, 1)
-        total = next((emporia_power(entry) for entry in channels if emporia_is_mains(entry)), None)
+            rows.append((raw_power, details(name, power)))
+            channel = next((entry[field] for field in ('channel_id', 'channelId', 'channel_num', 'channelNum')
+                            if entry.get(field) not in (None, '')), None)
+            if channel is not None:
+                key = 'branch:' + str(channel)
+                r.raw.setdefault('labels', {})[key] = name
+            else:
+                key = 'circuit:' + name
+                if key in r.raw:
+                    key += f' ({index + 1})'
+            r.raw[key] = round(raw_power, 1)
+        total = mains_power(channels)
         if total is not None:
             r.raw['power'] = round(total, 1)
-        return {'power': watts(total), 'circuits': rows}
+        return {'power': watts(total), 'circuits': [label for _, label in sorted(rows, reverse=True)]}
     r.source(('power', 'circuits'), lambda: emporia_usage(r, gid), usage_summary)
 
 
@@ -837,7 +911,7 @@ def emporia_evse(config, r):
 
     def power_summary(data):
         channels = emporia_channels(data, gid)
-        total = next((emporia_power(entry) for entry in channels if emporia_is_mains(entry)), None)
+        total = mains_power(channels)
         if total is not None:
             r.raw['power'] = round(total, 1)
         return {'power': watts(total)}
@@ -943,7 +1017,7 @@ READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittor
            'emporia_vue': emporia_vue, 'emporia_evse': emporia_evse}
 
 
-def collect_metrics(config, raw=None):
+def collect_metrics(config, raw=None, runtime=None):
     """Return (values by label, options, reasons for unavailable fields).
 
     Pass a dict as `raw` to also receive numeric originals per metric id for history logging."""
@@ -957,7 +1031,14 @@ def collect_metrics(config, raw=None):
         values = unraid_host()
     else:
         reader = EmporiaReader(config) if kind in EMPORIA else Reader(config)
-        READERS[kind](config, reader)
+        if runtime is not None:
+            reader.runtime = runtime
+        if raw is not None and kind in EMPORIA:
+            reader.ids.add('power')
+        try:
+            READERS[kind](config, reader)
+        finally:
+            reader.client.close()
         if not reader.successes and reader.failures:
             raise reader.failures[0]
         values = reader.values

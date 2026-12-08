@@ -202,6 +202,39 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn('key', json.loads(data)['services'][0])
         conn.close()
 
+    def test_test_and_save_cannot_forward_a_stored_key(self):
+        old = server.clean(dict(kind='radarr', url='https://original.invalid', key='original-key'))
+        with patch.dict(server.STATE, {'passwordless': True, 'services': [old]}), patch.object(server, 'snapshot') as read:
+            for action in ('test', 'save'):
+                response, data, conn = self.request('POST', '/api/' + action, {
+                    'kind': 'radarr', 'id': old['id'], 'url': 'http://different.invalid'})
+                conn.close()
+                self.assertEqual(response.status, 400)
+                self.assertNotIn(b'original-key', data)
+            read.assert_not_called()
+            self.assertIs(server.STATE['services'][0], old)
+
+    def test_dashboard_does_not_wait_for_database_or_read_unconfigured_host(self):
+        with patch.dict(server.STATE, {'passwordless': True, 'services': []}), \
+                patch.object(server.history, 'enabled', return_value=True), patch.object(server, 'unraid_numeric') as metrics:
+            with server.history.LOCK:
+                conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=2)
+                response, data, _ = self.request('GET', '/api/dashboard', connection=conn)
+                conn.close()
+            metrics.assert_not_called()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(data)['unraid_graphs'], {})
+
+    def test_move_visible_sibling_across_interleaved_sections(self):
+        cards = [server.clean(dict(kind='unraid', group=group, name=name))
+                 for group, name in [('A', 'one'), ('B', 'two'), ('A', 'three')]]
+        with patch.dict(server.STATE, {'passwordless': True, 'services': cards}):
+            response, _, conn = self.request('POST', '/api/move', {
+                'id': cards[2]['id'], 'direction': 'up', 'adjacent_id': cards[0]['id']})
+            conn.close()
+            self.assertEqual(response.status, 200)
+            self.assertEqual([s['name'] for s in server.STATE['services']], ['three', 'two', 'one'])
+
     def test_polling_settings_and_history_endpoints_still_work(self):
         conn = self.connection()
         self.request('POST', '/api/setup', {'passwordless': True}, connection=conn)

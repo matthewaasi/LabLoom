@@ -1,0 +1,99 @@
+// Load the shipped dashboard into a fresh browser-like context for each test.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const source = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+process.env.TZ = 'America/Chicago';
+
+function dashboard() {
+  const elements = new Map();
+  const document = {
+    addEventListener() {},
+    querySelectorAll() { return []; },
+    querySelector(selector) {
+      if (!elements.has(selector)) elements.set(selector, {
+        elements: {password: {}}, replaceChildren() {}, classList: {toggle() {}}
+      });
+      return elements.get(selector);
+    },
+    body: {classList: {toggle() {}}}
+  };
+  const context = vm.createContext({document, URLSearchParams, setInterval() {}, fetch: () => new Promise(() => {})});
+  vm.runInContext(source, context);
+  return vm.runInContext(`
+    render = renderEmporia = () => {};
+    state.session = state.historyEnabled = true;
+    state.services = [{id: 'vue', kind: 'emporia_vue', snapshot: {status: 'online', metrics: {Power: '100 W'}}},
+                      {id: 'plex', kind: 'plex', snapshot: {status: 'online'}}];
+    state.metrics = {emporia_vue: [{id: 'power', label: 'Power'}]};
+    ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, showSession,
+      unraidBuffers, $, setApi(fn) { api = fn; }})
+  `, context);
+}
+
+test('sparklines expire, recover from errors and skip non-history services', async () => {
+  const app = dashboard();
+  let requests = 0;
+  app.setApi(async url => {
+    assert.equal(url, 'history?id=vue&hours=24');
+    requests++;
+    return requests === 2 ? {error: 'temporary'} : {series: {power: requests}};
+  });
+  await app.loadSeries();
+  await app.loadSeries();
+  assert.equal(requests, 1);
+  app.state.seriesAt.vue = 0;
+  await app.loadSeries();
+  assert.equal(app.state.series.vue.power, 1);
+  app.state.seriesAt.vue = 0;
+  await app.loadSeries();
+  assert.equal(app.state.series.vue.power, 3);
+});
+
+test('drills use local exclusive calendar boundaries', () => {
+  const app = dashboard();
+  app.setApi(async () => ({}));
+  for (const [month, day, hours] of [[2, 10, 23], [10, 3, 25]]) {
+    app.emporia.drill = null;
+    app.emporia.preset = 'month';
+    app.emporiaDrill(new Date(2024, month, day).getTime());
+    const window = app.emporiaWindow();
+    assert.equal(window.end - window.start, hours * 3600000);
+  }
+  app.emporia.drill = null;
+  app.emporia.preset = 'year';
+  app.emporiaDrill(new Date(2024, 1, 1).getTime());
+  assert.equal(app.emporiaWindow().end, new Date(2024, 2, 1).getTime());
+});
+
+test('late history responses cannot replace a newer range or device', async () => {
+  const app = dashboard();
+  let finish;
+  app.setApi(() => new Promise(resolve => { finish = resolve; }));
+  app.emporia.preset = 'month';
+  const old = app.loadEmporia();
+  app.emporia.preset = 'today';
+  app.setApi(async () => ({device_id: 'B', series: ['today']}));
+  await app.loadEmporia();
+  finish({device_id: 'A', series: ['month']});
+  await old;
+  assert.equal(app.emporia.device, 'B');
+  assert.equal(app.emporia.series[0], 'today');
+});
+
+test('session loss clears the host banner and invalidates pending history', async () => {
+  const app = dashboard();
+  app.unraidBuffers.cpu = [[1, 25], [2, 50]];
+  let finish;
+  app.setApi(() => new Promise(resolve => { finish = resolve; }));
+  const old = app.loadSeries();
+  app.setApi(async () => ({authenticated: false, configured: true}));
+  await app.showSession();
+  finish({series: {power: 1}});
+  await old;
+  assert.equal(app.unraidBuffers.cpu.length, 0);
+  assert.equal(app.$('#unraid-banner').hidden, true);
+  assert.equal(Object.keys(app.state.series).length, 0);
+});

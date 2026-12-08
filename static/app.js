@@ -5,7 +5,7 @@ const element = (tag, text, className) => {
   if (className) node.className = className;
   return node;
 };
-const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: 0, view: 'overview' };
+const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: {}, sessionEpoch: 0, view: 'overview' };
 const editor = $('#editor');
 const form = $('#integration-form');
 const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -108,7 +108,19 @@ function render() {
     const section = element('section', undefined, 'group');
     section.append(element('h2', group));
     const grid = element('div', undefined, 'grid');
-    for (const service of matches.filter(item => item.group === group)) grid.append(recycle(service));
+    const siblings = matches.filter(item => item.group === group);
+    siblings.forEach((service, index) => {
+      const node = recycle(service);
+      if (state.manage && state.dashboardOrder) {
+        for (const [direction, offset] of [['up', -1], ['down', 1]]) {
+          const move = node.querySelector('[data-move="' + direction + '"]');
+          const adjacent = siblings[index + offset];
+          move.disabled = !adjacent;
+          move.onclick = () => update('move', {id: service.id, direction, adjacent_id: adjacent.id});
+        }
+      }
+      grid.append(node);
+    });
     section.append(grid);
     nodes.push(section);
   }
@@ -129,7 +141,7 @@ function render() {
   if (state.manage) {
     const actions = element('div', undefined, 'manage-footer');
     if (state.services.length > 1) {
-      actions.append(button(state.dashboardOrder ? 'Sort integrations A–Z' : 'Edit dashboard order', () => {
+      actions.append(button(state.dashboardOrder ? 'Finish reordering' : 'Edit dashboard order', () => {
         state.dashboardOrder = !state.dashboardOrder;
         render();
       }));
@@ -152,7 +164,12 @@ function render() {
   const live = new Set(state.services.map(item => item.id));
   for (const id of [...cardCache.keys()]) if (!live.has(id)) cardCache.delete(id);
   // Sparkline data for removed integrations would otherwise linger in state forever.
-  for (const id of Object.keys(state.series)) if (!live.has(id)) delete state.series[id];
+  for (const id of Object.keys(state.seriesAt)) {
+    if (!live.has(id)) {
+      delete state.series[id];
+      delete state.seriesAt[id];
+    }
+  }
 }
 
 function sparkline(points) {
@@ -247,9 +264,13 @@ function card(service) {
   if (state.manage) {
     const actions = element('div', undefined, 'card-actions');
     actions.append(button('Edit', () => edit(service)));
-    if (state.dashboardOrder) actions.append(
-      button('Earlier', () => update('move', {id:service.id, direction:'up'})),
-      button('Later', () => update('move', {id:service.id, direction:'down'})));
+    if (state.dashboardOrder) {
+      for (const [direction, label] of [['up', 'Earlier'], ['down', 'Later']]) {
+        const move = button(label);
+        move.dataset.move = direction;
+        actions.append(move);
+      }
+    }
     actions.append(button('Remove', () => {
       if (confirm('Remove ' + service.name + '?')) update('delete', {id:service.id});
     }));
@@ -535,38 +556,51 @@ pollForm.onsubmit = async event => {
   }
 };
 
-let seriesBusy = false;
+let seriesRequest = 0;
+let loadingSeries = false;
 async function loadSeries(force = false) {
-  if (!state.historyEnabled || seriesBusy) return;
-  const targets = state.services.filter(service => service.snapshot.status === 'online');
-  const stale = force || Date.now() - state.seriesAt > 60_000;
-  if (!stale && targets.every(service => state.series[service.id])) return;
-  seriesBusy = true;
+  if (!state.historyEnabled || (loadingSeries && !force)) return;
+  const targets = state.services.filter(service => {
+    if (!cloudKinds.includes(service.kind) || service.snapshot.status !== 'online') return false;
+    const visible = state.metrics[service.kind].some(metric =>
+      ['power', 'rate'].includes(metric.id) && Object.hasOwn(service.snapshot.metrics, metric.label));
+    return visible && (force || Date.now() >= (state.seriesAt[service.id] || 0));
+  });
+  if (!targets.length) return;
+  const request = ++seriesRequest;
+  loadingSeries = true;
   try {
-    for (const service of targets) {
-      if (!force && state.series[service.id]) continue;
-      const data = await api('history?id=' + encodeURIComponent(service.id) + '&hours=24');
-      state.series[service.id] = data.series || {};
+    for (const {id} of targets) {
+      try {
+        const data = await api('history?id=' + encodeURIComponent(id) + '&hours=24');
+        if (request !== seriesRequest) return;
+        if (data.error) throw new Error(data.error);
+        state.series[id] = data.series || {};
+        state.seriesAt[id] = Date.now() + 60_000;
+      } catch {
+        if (request !== seriesRequest) return;
+        state.seriesAt[id] = Date.now() + 15_000;
+      }
     }
-    state.seriesAt = Date.now();
     render();
-  } catch {
-    /* History is cosmetic; the next refresh cycle retries. */
   } finally {
-    seriesBusy = false;
+    if (request === seriesRequest) loadingSeries = false;
   }
 }
 
 let refreshing = false;
+let dashboardRequest = 0;
 async function refresh(force = false) {
   // Polling continues while the tab is hidden so a backgrounded page still tracks
   // the server; visibilitychange triggers an immediate refresh on return because
   // browsers throttle hidden-tab timers.
   if (!state.session || (refreshing && !force)) return;
+  const request = ++dashboardRequest;
   refreshing = true;
   try {
     await loadConfig();
     const data = await api('dashboard');
+    if (!state.session || request !== dashboardRequest) return;
     const unchanged = JSON.stringify(state.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics, snapshot.notes])) ===
       JSON.stringify(data.services.map(({snapshot, ...service}) => [service, snapshot.status, snapshot.error, snapshot.metrics, snapshot.notes]));
     state.services = data.services;
@@ -581,7 +615,7 @@ async function refresh(force = false) {
   } catch (error) {
     $('#notice').textContent = error.message;
   } finally {
-    refreshing = false;
+    if (request === dashboardRequest) refreshing = false;
   }
 }
 
@@ -595,9 +629,32 @@ async function loadVersion() {
 }
 
 async function showSession() {
+  const epoch = ++state.sessionEpoch;
   const session = await api('session');
+  if (epoch !== state.sessionEpoch) return;
   state.session = session.authenticated;
   state.passwordless = session.passwordless;
+  if (!state.session) {
+    dashboardRequest++;
+    seriesRequest++;
+    emporiaRequest++;
+    refreshing = loadingSeries = emporia.busy = false;
+    state.services = [];
+    state.series = {};
+    state.seriesAt = {};
+    state.manage = false;
+    state.historyEnabled = false;
+    cardCache.clear();
+    emporia.series = [];
+    emporia.devices = [];
+    emporia.device = '';
+    emporia.drill = null;
+    pushUnraid({});
+    for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+    for (const selector of ['#groups', '#emporia-chart', '#emporia-summary', '#emporia-circuits']) {
+      $(selector).replaceChildren();
+    }
+  }
   if (!state.session && state.view !== 'overview') setView('overview');
   $('#auth').hidden = state.session;
   // Each view is shown only when signed in AND it is the active view; otherwise a
@@ -798,7 +855,7 @@ function emporiaWindow() {
   // the object directly or array destructuring throws "is not iterable".
   const drill = emporia.drill;
   const [resolution, start] = drill ? [drill.resolution, drill.start] : emporiaRanges()[emporia.preset];
-  return {resolution, start, end: Date.now() + 60_000};
+  return {resolution, start, end: Math.min(drill?.end ?? Infinity, Date.now())};
 }
 
 // The Emporia cloud documents window parameters as YYYY-MM-DDTHH:MM:SSZ; match that
@@ -813,12 +870,16 @@ function emporiaPointStamp(value) {
   return Date.parse(value);
 }
 
+let emporiaRequest = 0;
 async function loadEmporia() {
   const kinds = [...new Set(state.services.map(item => item.kind).filter(kind => kind in EMPORIA_LABELS))];
-  if (!kinds.length || emporia.busy) return;
-  if (!kinds.includes(emporia.kind)) emporia.kind = kinds[0];
+  if (!kinds.length || !state.session) return;
+  if (!kinds.includes(emporia.kind)) {
+    emporia.kind = kinds[0];
+    emporia.device = '';
+  }
+  const request = ++emporiaRequest;
   emporia.busy = true;
-  let refetch = false;
   try {
     const {resolution, start, end} = emporiaWindow();
     const params = new URLSearchParams({kind: emporia.kind, resolution,
@@ -826,28 +887,20 @@ async function loadEmporia() {
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone});
     if (emporia.device) params.set('device_id', emporia.device);
     const data = await api('emporia/history?' + params.toString());
-    if (data.error) {
-      emporia.error = data.error;
-      emporia.devices = [];
-      emporia.series = [];
-    } else {
-      emporia.error = '';
-      emporia.devices = data.devices || [];
-      emporia.series = data.series || [];
-      // With several devices the first fetch is unfiltered; pick the first device and
-      // fetch again so the chart matches what the selector shows.
-      if (!emporia.device && emporia.devices.length > 1) {
-        emporia.device = emporia.devices[0].device_id;
-        refetch = true;
-      }
-    }
+    if (request !== emporiaRequest) return;
+    if (data.error) throw new Error(data.error);
+    emporia.error = '';
+    emporia.devices = data.devices || [];
+    emporia.device = data.device_id || '';
+    emporia.series = data.series || [];
   } catch (error) {
+    if (request !== emporiaRequest) return;
     emporia.error = error.message;
+    emporia.series = [];
   } finally {
-    emporia.busy = false;
+    if (request === emporiaRequest) emporia.busy = false;
   }
   renderEmporia();
-  if (refetch) loadEmporia();
 }
 
 function emporiaBuckets() {
@@ -880,9 +933,14 @@ function emporiaCircuitTotals() {
 function emporiaDrill(stamp) {
   const date = new Date(stamp);
   const resolution = emporiaWindow().resolution;
-  if (resolution === 'DAYS') emporia.drill = {resolution: 'HOURS', start: new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()};
-  else if (resolution === 'MONTHS') emporia.drill = {resolution: 'DAYS', start: new Date(date.getFullYear(), date.getMonth(), 1).getTime()};
-  else return;
+  const year = date.getFullYear(), month = date.getMonth(), day = date.getDate();
+  if (resolution === 'DAYS') {
+    emporia.drill = {resolution: 'HOURS', start: new Date(year, month, day).getTime(),
+      end: new Date(year, month, day + 1).getTime()};
+  } else if (resolution === 'MONTHS') {
+    emporia.drill = {resolution: 'DAYS', start: new Date(year, month, 1).getTime(),
+      end: new Date(year, month + 1, 1).getTime()};
+  } else return;
   loadEmporia();
 }
 
@@ -1079,7 +1137,7 @@ loadVersion();
 showSession().catch(error => { $('#notice').textContent = error.message; });
 setInterval(refresh, 2000);
 setInterval(() => {
-  if (state.view === 'emporia' && state.session && !$('#emporia-view').hidden) loadEmporia();
+  if (!emporia.busy && state.view === 'emporia' && state.session && !$('#emporia-view').hidden) loadEmporia();
 }, 30_000);
 // Returning to a hidden tab refreshes immediately instead of waiting for the next tick.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });

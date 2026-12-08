@@ -12,6 +12,8 @@ Build the Dockerfile from this checkout with `docker build -t labloom:local .`, 
 
 Under **Docker → Add Container** set the Repository to the image, use Bridge networking, map a free host port to container port **8080**, and map an appdata folder such as `/mnt/user/appdata/labloom` to **/data** with read/write access. The folder needs to be writable by UID/GID **1000:1000**. Open the mapped port on your Unraid host and choose **Continue without a password** or set a password of at least 12 characters. Use **Manage** to turn password protection on or off. In passwordless mode, anyone who can reach LabLoom can manage its integrations. Keep appdata private and back it up. Integration credentials are stored in the local state file. Keep passwordless installs on a trusted LAN. For password-protected installs behind a trusted HTTPS reverse proxy, set `LABLOOM_SECURE_COOKIE=1`.
 
+When you change a service address or relax TLS verification, re-enter its credentials before testing or saving. Changing a login name also requires the password again.
+
 Use service addresses reachable **from the container**. A bare Docker container name requires a shared user-defined Docker network. Use each app's base URL, including a reverse-proxy path prefix if needed.
 
 | Integration | Connection | Card |
@@ -81,13 +83,15 @@ LabLoom normally keeps only the latest snapshot of each service in memory. When 
 | `LABLOOM_PG_DATABASE`, `LABLOOM_PG_USER`, `LABLOOM_PG_PASSWORD` | Database name (default `labloom`), role, and password |
 | `LABLOOM_PG_SSL` | Set to `1` when the server requires TLS |
 
-LabLoom creates its `labloom_samples` table and index on first connection. The **Settings** dialog shows connection status and lets you set retention (1–3650 days, default 90); older samples are pruned about once an hour. A database outage never affects cards — the settings dialog reports the problem instead.
+LabLoom creates its `labloom_samples` table and indexes on first connection. Version 2.6 adds a nullable sample ID and indexes automatically. The database role needs permission to alter the table and create indexes. Existing samples remain readable. Use PostgreSQL 12 or newer for the Emporia chart queries.
+
+The **Settings** dialog shows connection status and lets you set retention (1–3650 days, default 90). A background worker prunes hourly and buffers up to 512 pending samples in memory during a transient outage. A full queue drops new samples and logs the event. Restarting can discard pending writes. History recording continues when power is hidden on a card.
 
 Sparklines need numeric originals, which only some integrations emit today: the Emporia Vue logs whole-home power and every branch circuit's power in watts, and the EV charger logs charge rate and charging power. Each sparkline labels its value axis with the highest and lowest sample in view. The Emporia tab charts the Vue's and charger's samples (see above). Other integrations will gain sparklines as their readers report raw values alongside display strings.
 
 ## Local development
 
-Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Run `python3 -m unittest discover -s tests` for the mocked API checks. Use the app's **Test connection** button to confirm an integration against your installed version.
+Run `LABLOOM_DATA=./data LABLOOM_BIND=127.0.0.1 python3 server.py` and open port 8080. The application uses Python's standard library and browser JavaScript. Run `python3 -m unittest discover -s tests` and `node --test tests/dashboard.test.js` for the server and dashboard checks. Use the app's **Test connection** button to confirm an integration against your installed version.
 
 ## Settings
 
@@ -97,11 +101,11 @@ Open **Settings** to configure three separate sections:
 - **Database (Postgres history)** — retention (1–3650 days, default 90) and a **Test connection** button that verifies the database answers queries.
 - **Unraid banner** — which live graphs the bottom-of-screen banner shows: CPU usage, RAM used, RAM available, and each Intel iGPU engine the collector reports.
 
-The dashboard checks for new samples every two seconds while open, and **Test connection** runs immediately.
+Library counts from Plex and the Arr integrations and qBittorrent free space refresh at most once every five minutes per card. Live rates and activity follow the configured interval. The dashboard checks for new samples every two seconds while open, and **Test connection** runs immediately.
 
 ## Dashboard sections and defaults
 
-**Manage** shows the same sections and card order as the overview, with edit controls on each card. Use **Edit dashboard order** to reveal Earlier/Later buttons for rearranging cards. The **Dashboard Section** field accepts an existing section or a new name.
+**Manage** shows the same sections and card order as the overview, with edit controls on each card. Use **Edit dashboard order** to reveal Earlier/Later buttons for moving cards within their visible section. The **Dashboard Section** field accepts an existing section or a new name.
 
 For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving.
 

@@ -7,12 +7,18 @@ resulting id token. Tokens are cached per account and refreshed before they
 expire; a rejected token triggers one fresh sign-in and a single retry.
 """
 import http.client
+import hashlib
+import hmac
+import secrets
+from weakref import WeakValueDictionary
 import json
 import ssl
 from base64 import urlsafe_b64decode
 from threading import Lock
 from time import time
 from urllib.parse import urlencode
+
+from adapters import Client, ServiceError
 
 API_HOST = 'api.emporiaenergy.com'
 COGNITO_HOST = 'cognito-idp.us-east-2.amazonaws.com'
@@ -23,6 +29,8 @@ TLS = ssl.create_default_context()
 
 TOKENS = {}
 LOCK = Lock()
+ACCOUNT_LOCKS = WeakValueDictionary()
+CACHE_KEY = secrets.token_bytes(32)
 
 
 class EmporiaError(ValueError):
@@ -63,17 +71,24 @@ def _expiry(result):
     return time() + float(result.get('ExpiresIn') or 3600)
 
 
-def _store(email, result, refresh_token=None):
+def _store(email, result, fingerprint, refresh_token=None):
     entry = {'id_token': result['IdToken'], 'refresh_token': result.get('RefreshToken') or refresh_token,
-             'expiry': _expiry(result)}
-    TOKENS[email] = entry
+             'expiry': _expiry(result), 'fingerprint': fingerprint}
+    with LOCK:
+        TOKENS[email] = entry
     return entry
 
 
 def tokens(email, password):
     """Return a valid id-token entry for the account, signing in or refreshing as needed."""
+    fingerprint = hmac.digest(CACHE_KEY, password.encode(), hashlib.sha256)
     with LOCK:
-        cached = TOKENS.get(email)
+        account_lock = ACCOUNT_LOCKS.setdefault(email, Lock())
+    with account_lock:
+        with LOCK:
+            cached = TOKENS.get(email)
+        if cached and not hmac.compare_digest(cached['fingerprint'], fingerprint):
+            cached = None
         if cached and cached['expiry'] - SKEW > time():
             return cached
         if cached and cached.get('refresh_token'):
@@ -83,17 +98,18 @@ def tokens(email, password):
             except EmporiaError:
                 pass  # the refresh token is no longer valid; fall through to a full sign-in
             else:
-                return _store(email, result, refresh_token=cached['refresh_token'])
+                return _store(email, result, fingerprint, refresh_token=cached['refresh_token'])
         return _store(email, _cognito({'AuthFlow': 'USER_PASSWORD_AUTH', 'ClientId': CLIENT_ID,
-                                       'AuthParameters': {'USERNAME': email, 'PASSWORD': password}}))
+                                       'AuthParameters': {'USERNAME': email, 'PASSWORD': password}}), fingerprint)
 
 
-def invalidate(email):
+def invalidate(email, rejected=None):
     with LOCK:
-        TOKENS.pop(email, None)
+        if rejected is None or TOKENS.get(email, {}).get('id_token') == rejected:
+            TOKENS.pop(email, None)
 
 
-def request(path, params=None, *, email, password, legacy=False):
+def request(path, params=None, *, email, password, legacy=False, client=None):
     """GET a JSON document from the Emporia cloud, retrying once after a token rejection."""
     for attempt in (1, 2):
         token = tokens(email, password)['id_token']
@@ -103,23 +119,18 @@ def request(path, params=None, *, email, password, legacy=False):
         else:
             headers['Authorization'] = f'Bearer {token}'
         target = path + ('?' + urlencode(params) if params else '')
-        connection = http.client.HTTPSConnection(API_HOST, timeout=15, context=TLS)
+        connection = client or Client({'url': 'https://' + API_HOST})
         try:
-            connection.request('GET', target, None, headers)
-            response = connection.getresponse()
-            data = response.read(LIMIT + 1)
-        finally:
-            connection.close()
-        if len(data) > LIMIT:
-            raise EmporiaError('The Emporia response exceeds the size limit.')
-        if response.status in (401, 403):
-            invalidate(email)
+            return connection.request(target, headers=headers, timeout=15, limit=LIMIT)
+        except ServiceError as error:
+            if error.status not in (401, 403):
+                raise EmporiaError(f'Emporia returned HTTP {error.status}. Try again shortly.') from None
+            invalidate(email, token)
             if attempt == 1:
                 continue
             raise EmporiaError('Emporia rejected the session. Verify the account email and password.')
-        if response.status >= 300:
-            raise EmporiaError(f'Emporia returned HTTP {response.status}. Try again shortly.')
-        try:
-            return json.loads(data)
-        except ValueError:
+        except json.JSONDecodeError:
             raise EmporiaError('Emporia did not return JSON. The cloud API may be changing.') from None
+        finally:
+            if client is None:
+                connection.close()

@@ -16,7 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urlsplit
-from datetime import datetime
+from datetime import datetime, timezone
+from queue import Empty, Full, Queue
 import gzip
 import hmac
 import json
@@ -30,9 +31,9 @@ import time
 
 import history
 from adapters import CATALOG, EMPORIA
-from metrics import METRICS, OPTIONS, collect_metrics, unraid_numeric
+from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '2.5'
+VERSION = '2.6'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -40,10 +41,12 @@ ICONS = {f'/icons/{path.name}': path for path in (STATIC / 'icons').iterdir()
          if path.is_file() and path.suffix in ('.png', '.svg')}
 LOCK = Lock()
 WORKERS = ThreadPoolExecutor(max_workers=16)
-SECRET_FIELDS = {'key', 'password', 'username', 'local_username', 'local_password'}
+WRITES = Queue(maxsize=512)
+SECRET_FIELDS = {'email', 'key', 'password', 'username', 'local_username', 'local_password'}
 SESSIONS = {}
 ATTEMPTS = {}
 CACHE = {}
+POLL_STATE = {}
 STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_intervals': {}}
 POLL_DEFAULTS = {kind: {'unraid': 2, 'unifi': 4}.get(kind, 20) for kind in CATALOG}
 POLL_MIN, POLL_MAX = 2, 3600
@@ -138,13 +141,25 @@ def clean(data, old=None):
         'url': url,
         'allow_self_signed': data.get('allow_self_signed') is True,
     }
-    for field in fields:
-        previous = (old or {}).get(field, '') if (old or {}).get('kind') == kind else ''
-        record[field] = str(data.get(field, previous))[:4096]
     same_kind = old if old and old['kind'] == kind else {}
+    changed = bool(same_kind) and (url != old.get('url', '') or
+                                   (record['allow_self_signed'] and not old.get('allow_self_signed')))
+    for field in fields:
+        previous = same_kind.get(field, '')
+        if field in SECRET_FIELDS and changed and previous and not data.get(field):
+            raise ValueError('Re-enter credentials after changing the service address or TLS verification.')
+        record[field] = str(data.get(field, previous))[:4096]
+    if any(ord(ch) < 32 or ord(ch) > 126 for ch in record.get('key', '')):
+        raise ValueError('The API key contains invalid header characters.')
     for field, _ in OPTIONS.get(kind, []):
+        if changed and field in SECRET_FIELDS and same_kind.get(field) and not data.get(field):
+            raise ValueError('Re-enter local credentials after changing the service address or TLS verification.')
         value = data.get(field, same_kind.get(field, ''))
         record[field] = value is True if field == 'viewer_details' else str(value).strip()[:256]
+    if same_kind:
+        for user, password in (('email', 'password'), ('username', 'password'), ('local_username', 'local_password')):
+            if record.get(user) != old.get(user, '') and user in record and old.get(password) and not data.get(password):
+                raise ValueError('Re-enter the password after changing the account.')
     if record.get('rate_unit') not in (None, '', 'Mbps', 'MiB/s'):
         raise ValueError('Choose Mbps or MiB/s for transfer rates.')
     fields_requested = data.get('metrics', same_kind.get('metrics'))
@@ -183,9 +198,18 @@ def clean_history_days(value):
     return value
 
 
-def snapshot(record, raw=None):
+def safe_message(record, message):
+    for field in SECRET_FIELDS:
+        secret = record.get(field)
+        if secret and (secret in message or repr(secret)[1:-1] in message):
+            return 'The service request failed. Check credentials and connection settings.'
+    return message
+
+
+def snapshot(record, raw=None, runtime=None):
     try:
-        metrics, options, notes = collect_metrics(record, raw)
+        metrics, options, notes = collect_metrics(record, raw, runtime)
+        notes = {name: safe_message(record, note) for name, note in notes.items()}
         return {'status': 'online', 'metrics': metrics, 'options': options, 'notes': notes, 'checked': time.time()}
     except ssl.SSLCertVerificationError:
         message = 'Certificate verification failed. Use a trusted certificate or allow an unverified TLS certificate for this integration.'
@@ -197,27 +221,36 @@ def snapshot(record, raw=None):
         message = 'Could not reach the service. Check the host, port, and Docker network.'
     except Exception:
         message = 'The service returned an unexpected response.'
-    return {'status': 'error', 'error': message, 'checked': time.time()}
+    return {'status': 'error', 'error': safe_message(record, message), 'checked': time.time()}
 
 
 def collect(record):
     try:
         raw = {} if history.enabled() else None
-        result = snapshot(record, raw=raw)
         with LOCK:
-            if any(item == record for item in STATE['services']):
-                CACHE[record['id']] = result
-        if raw and result['status'] == 'online':
-            try:
-                history.record(record['id'], record['kind'], raw)
-            except Exception:
-                pass  # the settings dialog surfaces database problems; cards stay up
+            if not any(item is record for item in STATE['services']):
+                return
+            runtime = POLL_STATE.setdefault(record['id'], {})
+        result = snapshot(record, raw=raw, runtime=runtime)
+        captured = datetime.now(timezone.utc)
+        with LOCK:
+            # Each save replaces the record, even when an edit is later undone.
+            if not any(item is record for item in STATE['services']):
+                return
+            CACHE[record['id']] = result
+            if result['status'] == 'online' and raw and any(type(v) in (int, float) for k, v in raw.items() if k != 'device'):
+                try:
+                    WRITES.put_nowait((record, captured, raw))
+                except Full:
+                    print('History queue full. Dropping sample.', file=sys.stderr, flush=True)
     except Exception as error:
         # Clear the 'running' flag no matter what happened: a failure here must not
         # wedge the integration out of future polling. The next schedule() tick retries.
-        print(f'LabLoom collection failed for {record["kind"]}: {error}', file=sys.stderr, flush=True)
+        print(f'LabLoom collection failed for {record["kind"]}: {type(error).__name__}', file=sys.stderr, flush=True)
         with LOCK:
             cached = CACHE.get(record['id'])
+            if any(item['id'] == record['id'] and item is not record for item in STATE['services']):
+                return
             if isinstance(cached, dict) and cached.get('running'):
                 CACHE[record['id']] = {key: value for key, value in cached.items() if key != 'running'}
 
@@ -261,12 +294,36 @@ def schedule():
             if cached.get('running') or now - cached.get('checked', 0) < interval:
                 continue
             CACHE[record['id']] = cached | {'running': True}
-            WORKERS.submit(collect, record.copy())
-    try:
-        history.prune(STATE.get('history_days', history.DEFAULT_DAYS))
-    except Exception:
-        pass
+            WORKERS.submit(collect, record)
     sweep()
+
+
+def history_worker(stop):
+    """Keep database I/O off the scheduler and HTTP request paths."""
+    pending = None
+    retry_delay = 1
+    while not stop.is_set() or pending or not WRITES.empty():
+        try:
+            if not pending:
+                try:
+                    pending = WRITES.get(timeout=1)
+                except Empty:
+                    pass
+            if pending:
+                record, captured, raw = pending
+                with LOCK:
+                    current = any(item is record for item in STATE['services'])
+                if current:
+                    history.record(record['id'], record['kind'], raw, captured)
+                pending = None
+            history.prune(STATE.get('history_days', history.DEFAULT_DAYS))
+            retry_delay = 1
+        except Exception as error:
+            if not isinstance(error, history.TransientError):
+                pending = None
+            if stop.wait(retry_delay):
+                break
+            retry_delay = min(60, retry_delay * 2)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -380,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 services = [service_view(item) for item in STATE['services'] if item['kind'] != 'link']
                 banner = STATE.get('unraid_banner', list(BANNER_METRICS))
-            graphs = unraid_numeric() if banner else {}
+            graphs = unraid_numeric() if banner and any(s['kind'] == 'unraid' for s in services) else {}
             return self.respond(200, {'services': services, 'history_enabled': history.enabled(),
                                       'unraid_graphs': {name: value for name, value in graphs.items() if name in banner},
                                       'unraid_ram_total': graphs.get('ram_total')})
@@ -392,11 +449,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 hours = 24
             with LOCK:
-                known = any(item['id'] == service_id for item in STATE['services'])
+                known = next((item for item in STATE['services'] if item['id'] == service_id), None)
             if not known:
                 return self.respond(404, {'error': 'Integration no longer exists.'})
             try:
-                samples = history.series(service_id, hours) if history.enabled() else {}
+                keys = sorted(set(selected(known)) & {'power', 'rate'}) if known['kind'] in EMPORIA else []
+                samples = history.series(service_id, hours, metrics=keys) if keys and history.enabled() else {}
             except Exception as error:
                 return self.respond(200, {'enabled': True, 'series': {}, 'error': str(error)})
             return self.respond(200, {'enabled': history.enabled(), 'series': samples})
@@ -484,7 +542,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {'error': str(error)})
             return self.respond(200, {'ok': True})
         if path == '/api/logout':
-            SESSIONS.pop(self.token(), None)
+            with LOCK:
+                SESSIONS.pop(self.token(), None)
             return self.respond(200, {}, headers={'Set-Cookie': 'labloom=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict'})
         with LOCK:
             services = STATE['services']
@@ -494,10 +553,18 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/delete' and old:
                 save({'services': [item for item in services if item != old]})
                 CACHE.pop(old['id'], None)
+                POLL_STATE.pop(old['id'], None)
             elif path == '/api/move' and old:
                 items = services.copy()
                 current = items.index(old)
-                target = current + (-1 if data.get('direction') == 'up' else 1)
+                direction = -1 if data.get('direction') == 'up' else 1
+                target = current + direction
+                # New clients identify the adjacent visible sibling, including when filtered.
+                if 'adjacent_id' in data:
+                    target = next((i for i, item in enumerate(items)
+                                   if item['id'] == data['adjacent_id'] and item.get('group') == old.get('group')), -1)
+                    if target < 0 or (target - current) * direction <= 0:
+                        return self.respond(409, {'error': 'Dashboard order changed. Refresh and try again.'})
                 if 0 <= target < len(items):
                     items[current], items[target] = items[target], items[current]
                     save({'services': items})
@@ -506,6 +573,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == '/api/save':
                     save({'services': [record if item == old else item for item in services] if old else services + [record]})
                     CACHE.pop(record['id'], None)
+                    POLL_STATE.pop(record['id'], None)
             else:
                 return self.respond(404, {'error': 'Action not found.'})
         if path == '/api/test':
@@ -604,6 +672,8 @@ if __name__ == '__main__':
         while not stop_ticker.wait(1.0):
             schedule()
 
+    writer = Thread(target=history_worker, args=(stop_ticker,), daemon=True, name='labloom-history')
+    writer.start()
     Thread(target=ticker, daemon=True, name='labloom-scheduler').start()
     try:
         server.serve_forever()
@@ -611,3 +681,4 @@ if __name__ == '__main__':
         stop_ticker.set()
         print('LabLoom shutting down', flush=True)
         WORKERS.shutdown(wait=False, cancel_futures=True)
+        writer.join(timeout=3)

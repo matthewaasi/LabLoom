@@ -137,6 +137,9 @@ class FakeReply:
         self.status = status
         self.body = body
 
+    def getheader(self, _name):
+        return None
+
     def read(self, _limit):
         return self.body
 

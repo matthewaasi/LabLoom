@@ -48,6 +48,7 @@ class HistoryTests(unittest.TestCase):
     def setUp(self):
         history.CONNECTION = None
         history.READY = False
+        history.completed_window.cache_clear()
         history.PRUNED_AT = 0.0
         history.STATUS['error'] = None
 
@@ -126,15 +127,15 @@ class HistoryTests(unittest.TestCase):
 
     def test_series_downsamples_and_averages(self):
         recorder = Recorder()
-        start = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
-        recorder.rows = [(start + timedelta(seconds=index), {'power': float(index)}) for index in range(10)]
-        recorder.rows[3] = (recorder.rows[3][0], json.dumps({'power': 3.5}))  # jsonb may arrive as text
+        recorder.rows = [('power', 100.2, 1.5), ('power', 150.4, 5.25)]
         with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
-            samples = history.series('abc', hours=24, points=4)
-        self.assertEqual(len(samples['power']), 4)
-        self.assertTrue(all(isinstance(point[0], int) for point in samples['power']))
-        first_bucket = [(row[1] if isinstance(row[1], dict) else json.loads(row[1]))['power'] for row in recorder.rows[:3]]
-        self.assertAlmostEqual(samples['power'][0][1], sum(first_bucket) / len(first_bucket), places=2)
+            samples = history.series('abc', hours=24, points=4, metrics=['power'])
+        self.assertEqual(samples, {'power': [[100, 1.5], [150, 5.25]]})
+        sql, params = recorder.calls[-1]
+        self.assertIn('AVG(', sql)
+        self.assertIn('GROUP BY', sql)
+        self.assertEqual(params['points'], 4)
+        self.assertEqual(params['keys'], ['power'])
 
     def test_sql_uses_pg8000_named_placeholders(self):
         """Guard the placeholder style: pg8000.native binds :name params, not DB-API %s."""
@@ -193,6 +194,7 @@ class EmporiaSeriesTests(unittest.TestCase):
     def setUp(self):
         history.CONNECTION = None
         history.READY = False
+        history.completed_window.cache_clear()
         history.PRUNED_AT = 0.0
         history.STATUS['error'] = None
 
@@ -209,7 +211,7 @@ class EmporiaSeriesTests(unittest.TestCase):
 
     def test_aggregates_recorded_rows_into_viewer_series(self):
         recorder = Recorder()
-        start = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+        start = datetime(2024, 12, 4, 12, tzinfo=timezone.utc)
         recorder.rows = [('circuit:Kitchen', start, 0.5), ('circuit:Shop', start, 0.25)]
         with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
             payload = history.emporia_series('emporia_vue', 'HOURS', start, start + timedelta(hours=1), 'America/Chicago')
@@ -244,15 +246,15 @@ class EmporiaSeriesTests(unittest.TestCase):
         # window end (capped) instead of being dropped from the chart.
         recorder = Recorder()
         with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
-            history.emporia_series('emporia_vue', 'HOURS', datetime(2026, 12, 4, tzinfo=timezone.utc),
-                                   datetime(2026, 12, 5, tzinfo=timezone.utc), 'UTC')
+            history.emporia_series('emporia_vue', 'HOURS', datetime(2024, 12, 4, tzinfo=timezone.utc),
+                                   datetime(2024, 12, 5, tzinfo=timezone.utc), 'UTC')
         statement = next(call[0] for call in recorder.calls if isinstance(call[0], str) and call[0].startswith('WITH'))
         self.assertIn('COALESCE(next_at, :end)', statement)
         self.assertNotIn('WHERE next_at IS NOT NULL', statement)
 
     def test_endpoint_serves_series_and_surfaces_database_problems(self):
         with patch.object(server, 'STATE', {'passwordless': True}), patch.dict(os.environ, {}, clear=True):
-            status, payload, _ = Request('/api/emporia/history?kind=emporia_vue&start=2026-12-04T00:00:00Z&end=2026-12-04T01:00:00Z', True).do_GET()
+            status, payload, _ = Request('/api/emporia/history?kind=emporia_vue&start=2024-12-04T00:00:00Z&end=2024-12-04T01:00:00Z', True).do_GET()
         self.assertEqual(status, 200)
         self.assertIn('not configured', payload['error'])
         with patch.object(server, 'STATE', {'passwordless': True}), patch.dict(os.environ, CONFIGURED, clear=True), \
@@ -260,11 +262,11 @@ class EmporiaSeriesTests(unittest.TestCase):
             Request('/api/emporia/history?start=nonsense&end=x', True).do_GET()
             driver.assert_not_called()
         recorder = Recorder()
-        recorder.rows = [('circuit:Kitchen', datetime(2026, 12, 4, 6, tzinfo=timezone.utc), 0.5)]
+        recorder.rows = [('circuit:Kitchen', datetime(2024, 12, 4, 6, tzinfo=timezone.utc), 0.5)]
         with patch.object(server, 'STATE', {'passwordless': True}), patch.dict(os.environ, CONFIGURED, clear=True), \
                 patch.object(history, '_driver', recorder.driver):
             status, payload, _ = Request('/api/emporia/history?kind=emporia_vue&resolution=HOURS'
-                                         '&start=2026-12-04T00:00:00Z&end=2026-12-04T01:00:00Z&tz=America/Chicago', True).do_GET()
+                                         '&start=2024-12-04T00:00:00Z&end=2024-12-04T01:00:00Z&tz=America/Chicago', True).do_GET()
         self.assertEqual(status, 200)
         self.assertEqual(payload['series'][0]['name'], 'Kitchen')
         self.assertEqual(payload['series'][0]['points'][0]['kwh'], 0.5)

@@ -8,9 +8,12 @@ The pg8000 driver is imported lazily, so development and tests run without it.
 import json
 import os
 import ssl
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from threading import Lock
+from uuid import uuid5, NAMESPACE_URL
 from time import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 
 DEFAULT_DAYS = 90
 MIN_DAYS, MAX_DAYS = 1, 3650
@@ -34,6 +37,10 @@ class HistoryError(ValueError):
     """A database configuration or connection failure with a displayable message."""
 
 
+class TransientError(HistoryError):
+    """Retryable connection or transaction failure."""
+
+
 def settings():
     """Return the parsed connection settings, or None when history is not configured."""
     url = os.getenv('LABLOOM_PG_URL', '').strip()
@@ -46,8 +53,8 @@ def settings():
         except ValueError:
             raise HistoryError('LABLOOM_PG_URL contains an invalid port.') from None
         return {'host': parsed.hostname, 'port': port,
-                'database': (parsed.path or '/labloom').lstrip('/') or 'labloom',
-                'user': parsed.username or '', 'password': parsed.password or ''}
+                'database': unquote(parsed.path.lstrip('/')) or 'labloom',
+                'user': unquote(parsed.username or ''), 'password': unquote(parsed.password or '')}
     host = os.getenv('LABLOOM_PG_HOST', '').strip()
     if not host:
         return None
@@ -100,8 +107,22 @@ def _connect():
     if not READY:
         CONNECTION.run(SCHEMA)
         CONNECTION.run(INDEX)
+        CONNECTION.run('CREATE INDEX IF NOT EXISTS labloom_kind_time ON labloom_samples (kind, captured_at)')
+        CONNECTION.run('ALTER TABLE labloom_samples ADD COLUMN IF NOT EXISTS sample_id uuid')
+        CONNECTION.run('CREATE UNIQUE INDEX IF NOT EXISTS labloom_sample_id ON labloom_samples (sample_id) '
+                       'WHERE sample_id IS NOT NULL')
         READY = True
     STATUS['error'] = None
+
+
+def retryable(error):
+    detail = error.args[0] if error.args else None
+    if isinstance(detail, dict):
+        code = detail.get('C', '')
+        return code.startswith('08') or code in ('40001', '40P01', '57P01', '57P02', '57P03')
+    return isinstance(error, (OSError, EOFError)) or any(
+        text in str(error).lower() for text in ('network error', 'closed the connection', 'connection refused',
+                                                'connection is closed', 'connection reset', 'broken pipe'))
 
 
 def _run(sql, params=None):
@@ -118,15 +139,21 @@ def _run(sql, params=None):
                     _connect()
                 return CONNECTION.run(sql, **(params or {}))
             except Exception as error:
-                message = str(error) or type(error).__name__
-                STATUS['error'] = f'Postgres history: {message}'
+                transient = retryable(error)
+                STATUS['error'] = ('Postgres history connection interrupted.' if transient else
+                                   'Postgres history request failed. Check database settings and permissions.')
+                if isinstance(error, HistoryError):
+                    STATUS['error'] = str(error)
                 try:
                     if CONNECTION is not None:
                         CONNECTION.close()
-                finally:
-                    CONNECTION = None
-                if attempt == 2:
+                except Exception:
+                    pass
+                CONNECTION = None
+                if not transient:
                     raise HistoryError(STATUS['error']) from None
+                if attempt == 2:
+                    raise TransientError(STATUS['error']) from None
 
 
 def ping():
@@ -136,11 +163,17 @@ def ping():
     _run('SELECT 1')
 
 
-def record(service_id, kind, values):
-    """Store one numeric sample; callers treat this as best effort."""
-    _run('INSERT INTO labloom_samples (service_id, kind, captured_at, values) '
-         'VALUES (:service_id, :kind, now(), :values)',
-         {'service_id': service_id, 'kind': kind, 'values': json.dumps(values)})
+def record(service_id, kind, values, captured=None):
+    """Reuse the capture identity across reconnects and delayed queue retries."""
+    captured = captured or datetime.now(timezone.utc)
+    sample_id = uuid5(NAMESPACE_URL, service_id + '/' + captured.isoformat())
+    _run('INSERT INTO labloom_samples (sample_id, service_id, kind, captured_at, values) '
+         'VALUES (:sample_id, :service_id, :kind, :captured, :values) '
+         'ON CONFLICT (sample_id) WHERE sample_id IS NOT NULL DO NOTHING',
+         {'sample_id': str(sample_id), 'service_id': service_id, 'kind': kind,
+          'captured': captured, 'values': json.dumps(values, allow_nan=False)})
+    if captured.date() < datetime.now(timezone.utc).date():
+        completed_window.cache_clear()
 
 
 def prune(days):
@@ -158,94 +191,140 @@ def prune(days):
         PRUNED_AT = time()
     _run("DELETE FROM labloom_samples WHERE captured_at < now() - make_interval(days => :days)",
          {'days': int(days)})
+    completed_window.cache_clear()
 
 
 EMPORIA_RESOLUTIONS = {'HOURS': 'hour', 'DAYS': 'day', 'MONTHS': 'month'}
-# The Emporia tab charts circuit-level keys for the Vue and whole-home power for the
-# charger; the charger's 'rate' key is amps, not energy, and stays out of the chart.
-EMPORIA_CHART_KEY = {'emporia_vue': "k.channel LIKE 'circuit:%'", 'emporia_evse': "k.channel = 'power'"}
+# Legacy keys carry display names. New branch keys carry stable hardware IDs.
+EMPORIA_CHART_KEY = {
+    'emporia_vue': "(k.channel LIKE 'circuit:%' OR k.channel LIKE 'branch:%')",
+    'emporia_evse': "k.channel = 'power'",
+}
+
+
+def chart_rows(kind, start, end, part, zone, device):
+    # The ten-minute gap limit means an interval can cross at most one bucket edge.
+    # Use elapsed hours for repeated hours at fall-back and local dates for longer buckets.
+    boundary = {
+        'hour': "bucket + interval '1 hour'",
+        'day': "((bucket AT TIME ZONE :zone) + interval '1 day') AT TIME ZONE :zone",
+        'month': "((bucket AT TIME ZONE :zone) + interval '1 month') AT TIME ZONE :zone",
+    }[part]
+    params = dict(kind=kind, part=part, start=start, end=end, zone=zone)
+    device_filter = ''
+    if device:
+        device_filter = "AND (s.values ->> 'device') = :device"
+        params['device'] = device
+    return _run(f"""
+WITH samples AS (
+    SELECT s.values, s.captured_at,
+           LEAD(s.captured_at) OVER (PARTITION BY s.values ->> 'device' ORDER BY s.captured_at) AS next_at
+    FROM labloom_samples s
+    WHERE s.kind = :kind {device_filter}
+      AND s.captured_at >= CAST(:start AS timestamptz) - interval '10 minutes'
+      AND s.captured_at < :end
+), spans AS (
+    SELECT values, GREATEST(captured_at, :start) AS t0,
+           LEAST(COALESCE(next_at, :end), captured_at + interval '10 minutes', :end) AS t1
+    FROM samples
+), buckets AS (
+    SELECT *, date_trunc(:part, t0, :zone) AS bucket FROM spans WHERE t1 > t0
+), edges AS MATERIALIZED (
+    SELECT *, {boundary} AS edge FROM buckets
+), pieces AS (
+    SELECT values, bucket AS stamp, EXTRACT(EPOCH FROM LEAST(edge, t1) - t0)::float8 AS seconds FROM edges
+    UNION ALL
+    SELECT values, edge, EXTRACT(EPOCH FROM t1 - edge)::float8 FROM edges WHERE t1 > edge
+)
+SELECT k.channel, stamp, SUM(k.watts::float8 * seconds) / 3600000.0, p.values -> 'labels' ->> k.channel AS label
+FROM pieces p CROSS JOIN LATERAL jsonb_each(p.values) k(channel, watts)
+WHERE {EMPORIA_CHART_KEY[kind]} AND jsonb_typeof(k.watts) = 'number'
+GROUP BY k.channel, stamp, label ORDER BY stamp, k.channel
+""".strip(), params)
+
+
+def device_rows(kind, start, end):
+    return _run("SELECT DISTINCT s.values ->> 'device' FROM labloom_samples s "
+                "WHERE s.kind = :kind AND s.captured_at >= CAST(:start AS timestamptz) - interval '10 minutes' "
+                "AND s.captured_at < :end", dict(kind=kind, start=start, end=end))
+
+
+@lru_cache(maxsize=1024)
+def completed_window(query, kind, start, end, *args):
+    return query(kind, start, end, *args)
+
+
+def window_rows(query, kind, start, end, *args):
+    # Small UTC slices keep each query bounded even at two-second polling.
+    # Reuse finished days across refreshes. Split intervals add back into local buckets.
+    midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    if start is None or end is None or start >= midnight:
+        return query(kind, start, end, *args)
+    rows = []
+    cursor = start.astimezone(timezone.utc)
+    while cursor < min(midnight, end):
+        boundary = cursor.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        stop = min(boundary, end)
+        rows.extend(completed_window(query, kind, cursor, stop, *args))
+        cursor = stop
+    if cursor < end:
+        rows.extend(query(kind, cursor, end, *args))
+    return rows
 
 
 def emporia_series(kind, resolution, start, end, zone='UTC', device=None):
-    """Aggregate recorded Emporia power samples into kWh buckets for the history viewer.
-
-    Samples are instantaneous watts captured at polling time, so each bucket's energy
-    integrates every sample's power across the time until the next sample, capping any
-    gap at ten minutes so outages do not invent energy; the final sample integrates up
-    to the window's end. Vue circuits are recorded under 'circuit:<name>' keys and the
-    charger's whole-home power under 'power'. Passing `device` restricts the chart to
-    one device serial, and the response lists the devices recorded in the window so the
-    viewer can offer a selector. Returns the viewer payload: one series per circuit
-    with ISO bucket starts and kWh values.
-    """
     if kind not in EMPORIA_CHART_KEY:
         raise HistoryError('Choose an Emporia Vue or Emporia EV Charger integration first.')
     part = EMPORIA_RESOLUTIONS.get(resolution)
     if part is None:
         raise HistoryError('Unknown history resolution.')
     if settings() is None:
-        raise HistoryError('The Emporia tab charts the Postgres history, which is not configured. Set the LABLOOM_PG_* variables on the container to start recording samples.')
-    window = {'kind': kind, 'start': start, 'end': end}
-    device_filter = ''
-    if device:
-        device_filter = "AND (s.values ->> 'device') = :device "
-        window['device'] = device
-    rows = _run(
-        'WITH samples AS (SELECT k.channel AS channel, s.captured_at AS captured_at, '
-        '(s.values ->> k.channel)::double precision AS watts, '
-        'LEAD(s.captured_at) OVER (PARTITION BY k.channel ORDER BY s.captured_at) AS next_at '
-        'FROM labloom_samples s '
-        'CROSS JOIN LATERAL (SELECT jsonb_object_keys(s.values) AS channel) k '
-        'WHERE s.kind = :kind AND ' + EMPORIA_CHART_KEY[kind] + ' ' + device_filter +
-        'AND s.captured_at >= :start AND s.captured_at < :end) '
-        'SELECT channel, date_trunc(:part, captured_at AT TIME ZONE :zone) AS bucket, '
-        'SUM(watts * LEAST(EXTRACT(EPOCH FROM COALESCE(next_at, :end) - captured_at), 600)) / 3600000.0 AS kwh '
-        'FROM samples '
-        'GROUP BY channel, bucket ORDER BY channel, bucket',
-        dict(window, part=part, zone=zone))
-    series = {}
-    for channel, bucket, kwh in rows:
-        channel = str(channel)
-        name = 'Charging' if kind == 'emporia_evse' else channel[len('circuit:'):] if channel.startswith('circuit:') else channel
-        try:
-            energy = round(float(kwh), 4)  # SUM of numerics arrives as Decimal from pg8000
-        except (TypeError, ValueError):
-            energy = 0
-        points = series.setdefault(name, [])
-        points.append({'start': bucket.isoformat() if hasattr(bucket, 'isoformat') else str(bucket),
-                       'kwh': energy})
-    device_rows = _run("SELECT DISTINCT s.values ->> 'device' FROM labloom_samples s "
-                       'WHERE s.kind = :kind AND s.captured_at >= :start AND s.captured_at < :end',
-                       {'kind': kind, 'start': start, 'end': end})
-    devices = sorted({row[0] for row in device_rows if row and row[0]})
+        raise HistoryError('The Emporia tab charts the Postgres history, which is not configured. '
+                           'Set the LABLOOM_PG_* variables on the container to start recording samples.')
+    if start is not None and end is not None:
+        if start.tzinfo is None or end.tzinfo is None or end <= start:
+            raise HistoryError('Enter an ordered history window with time zone offsets.')
+        if end - start > timedelta(days=MAX_DAYS + 1):
+            raise HistoryError('History window exceeds the maximum retention period.')
+        end = min(end, datetime.now(timezone.utc))
+        if end <= start:
+            return {'resolution': resolution, 'devices': [], 'series': [], 'device_id': ''}
+    devices = sorted({str(row[0]) for row in window_rows(device_rows, kind, start, end) if row and row[0]})
+    if start is not None and device not in devices:
+        device = devices[0] if devices else None
+    rows = window_rows(chart_rows, kind, start, end, part, zone, device)
+    totals = {}
+    names = {}
+    for channel, bucket, kwh, *labels in rows:
+        name = 'Charging' if kind == 'emporia_evse' else channel.removeprefix('circuit:')
+        names[channel] = (labels and labels[0]) or name
+        points = totals.setdefault(channel, {})
+        points[bucket] = points.get(bucket, 0.0) + float(kwh)
+    series = []
+    for channel, buckets in totals.items():
+        name = names[channel]
+        if list(names.values()).count(name) > 1:
+            name += ' (' + channel.removeprefix('branch:') + ')'
+        series.append({'name': name, 'points': [{'start': stamp.isoformat(), 'kwh': round(value, 6)}
+                                                 for stamp, value in sorted(buckets.items())]})
     return {'resolution': resolution, 'devices': [{'device_id': item, 'name': item} for item in devices],
-            'series': [{'name': name, 'points': points} for name, points in series.items()]}
+            'device_id': device or '', 'series': series}
 
 
-def series(service_id, hours=24, points=POINTS):
-    """Return {metric id: [[epoch seconds, value], ...]} reduced to at most `points` samples."""
-    rows = _run('SELECT captured_at, values FROM labloom_samples '
-                'WHERE service_id = :service_id AND captured_at > now() - make_interval(hours => :hours) '
-                'ORDER BY captured_at', {'service_id': service_id, 'hours': int(hours)})
-    buckets = {}
-    span = max(1, len(rows)) / max(1, points)
-    for index, row in enumerate(rows):
-        stamp, values = row[0], row[1]
-        if isinstance(values, str):
-            try:
-                values = json.loads(values)
-            except ValueError:
-                continue
-        if not isinstance(values, dict):
-            continue
-        bucket = buckets.setdefault(int(index / span), {})
-        for metric, value in values.items():
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                bucket.setdefault(metric, []).append((stamp.timestamp(), float(value)))
+def series(service_id, hours=24, points=POINTS, metrics=('power', 'rate')):
+    """Return at most one average per visible metric per time bucket."""
+    keys = sorted(set(metrics) & {'power', 'rate'})
+    if not keys:
+        return {}
+    rows = _run("""
+SELECT metric, MIN(EXTRACT(EPOCH FROM captured_at)), AVG((values ->> metric)::double precision)
+FROM labloom_samples CROSS JOIN unnest(CAST(:keys AS text[])) AS m(metric)
+WHERE service_id = :service_id AND captured_at > now() - make_interval(hours => :hours)
+  AND captured_at <= now() AND jsonb_typeof(values -> metric) = 'number'
+GROUP BY metric, floor(EXTRACT(EPOCH FROM (now() - captured_at)) * CAST(:points AS integer) / (:hours * 3600))
+ORDER BY 2
+""".strip(), dict(service_id=service_id, keys=keys, hours=int(hours), points=max(1, int(points))))
     output = {}
-    for entries in buckets.values():
-        for metric, samples in entries.items():
-            window = max(1, len(samples))
-            average = sum(sample[1] for sample in samples) / window
-            output.setdefault(metric, []).append([round(samples[0][0]), round(average, 3)])
-    return {metric: sorted(samples) for metric, samples in output.items()}
+    for metric, stamp, average in rows:
+        output.setdefault(metric, []).append([round(float(stamp)), round(float(average), 3)])
+    return output

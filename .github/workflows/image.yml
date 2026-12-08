@@ -11,7 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m py_compile server.py adapters.py metrics.py && node --check static/app.js && python3 -m unittest discover -s tests
+      - name: Verify server and dashboard
+        run: |
+          python3 -m py_compile server.py adapters.py metrics.py history.py emporia.py
+          node --check static/app.js
+          node --test tests/dashboard.test.js
+          python3 -m unittest discover -s tests
       - name: Build and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

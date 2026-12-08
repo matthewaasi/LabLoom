@@ -1,5 +1,6 @@
 """Read-only service integrations."""
 import http.client
+from functools import lru_cache
 import json
 import re
 import socket
@@ -43,14 +44,38 @@ class ServiceError(ValueError):
         self.status = status
 
 
+@lru_cache(maxsize=2)
+def tls_context(unverified):
+    context = ssl.create_default_context()
+    if unverified:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
+
+
 class Client:
     def __init__(self, config):
         self.url = urlsplit(config['url'])
         self.cookie = ''
-        self.tls = ssl.create_default_context()
-        if config.get('allow_self_signed'):
-            self.tls.check_hostname = False
-            self.tls.verify_mode = ssl.CERT_NONE
+        self.unverified = bool(config.get('allow_self_signed'))
+        self.connection = None
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+    def connect(self, timeout):
+        if self.connection is None:
+            if self.url.scheme == 'https':
+                self.connection = http.client.HTTPSConnection(self.url.hostname, self.url.port, timeout=timeout,
+                                                              context=tls_context(self.unverified))
+            else:
+                self.connection = http.client.HTTPConnection(self.url.hostname, self.url.port, timeout=timeout)
+        self.connection.timeout = timeout
+        if self.connection.sock is not None:
+            self.connection.sock.settimeout(timeout)
+        return self.connection
 
     def request(self, path, *, headers=None, body=None, method='GET', raw=False, status_only=False,
                 limit=8_000_000, timeout=None):
@@ -58,15 +83,22 @@ class Client:
         if self.cookie:
             headers['Cookie'] = self.cookie
         wait = 5 if timeout is None else timeout
-        if self.url.scheme == 'https':
-            connection = http.client.HTTPSConnection(self.url.hostname, self.url.port, timeout=wait, context=self.tls)
-        else:
-            connection = http.client.HTTPConnection(self.url.hostname, self.url.port, timeout=wait)
+        target = self.url.path.rstrip('/') + path or '/'
+        reused = self.connection is not None
         try:
-            target = self.url.path.rstrip('/') + path or '/'
-            connection.request(method, target, body, headers)
-            response = connection.getresponse()
+            try:
+                connection = self.connect(wait)
+                connection.request(method, target, body, headers)
+                response = connection.getresponse()
+            except (ConnectionError, http.client.RemoteDisconnected):
+                if not reused or method != 'GET':
+                    raise
+                self.close()
+                connection = self.connect(wait)
+                connection.request(method, target, body, headers)
+                response = connection.getresponse()
             if status_only:
+                self.close()
                 return response.status
             if response.status in (401, 403):
                 raise ServiceError(response.status, 'The service rejected the credentials or denied access.')
@@ -79,8 +111,9 @@ class Client:
             if len(data) > limit:
                 raise ValueError('The service response exceeds the size limit.')
             return data if raw else json.loads(data)
-        finally:
-            connection.close()
+        except (ValueError, OSError, http.client.HTTPException):
+            self.close()
+            raise
 
 
 def apcups(url):
