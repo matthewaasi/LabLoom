@@ -52,6 +52,24 @@ test('sparklines expire, recover from errors and skip non-history services', asy
   assert.equal(app.state.series.vue.power, 3);
 });
 
+test('the live preset replays near-live power samples', async () => {
+  const app = dashboard();
+  let url = '';
+  app.setApi(async request => {
+    url = request;
+    return {minutes: 30, devices: [], device_id: '', points: [{t: 1, w: 100}, {t: 2, w: 200}]};
+  });
+  app.emporia.preset = 'live';
+  await app.loadEmporia();
+  assert.equal(url, 'emporia/live?kind=emporia_vue&minutes=30');
+  assert.deepEqual(app.emporia.live, [{t: 1, w: 100}, {t: 2, w: 200}]);
+  // Switching back to an energy preset restores the bucketed window query.
+  app.emporia.preset = 'today';
+  await app.loadEmporia();
+  assert.match(url, /^emporia\/history\?kind=emporia_vue&resolution=HOURS&start=/);
+  assert.deepEqual(app.emporia.live, []);
+});
+
 test('drills use local exclusive calendar boundaries', () => {
   const app = dashboard();
   app.setApi(async () => ({}));

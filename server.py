@@ -488,6 +488,21 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.respond(200, {'error': str(error)})
             return self.respond(200, payload)
+        if path == '/api/emporia/live':
+            params = parse_qs(urlsplit(self.path).query)
+            try:
+                minutes = int((params.get('minutes') or [''])[0])
+            except ValueError:
+                minutes = history.LIVE_WINDOW_MINUTES
+            try:
+                device = (params.get('device_id') or [''])[0]
+                if device and not re.fullmatch(r'[a-zA-Z0-9-]{1,80}', device):
+                    raise ValueError('Enter a valid device serial.')
+                payload = history.emporia_live((params.get('kind') or ['emporia_vue'])[0], minutes,
+                                               device=device or None)
+            except ValueError as error:
+                return self.respond(200, {'error': str(error)})
+            return self.respond(200, payload)
         self.respond(404, {'error': 'Page not found.'})
 
     def authenticated(self):

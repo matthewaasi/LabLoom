@@ -91,7 +91,7 @@ class HttpTests(unittest.TestCase):
             response, data, conn = self.request('GET', '/api/version')
             self.assertEqual((response.status, json.loads(data)), (200, {'version': server.VERSION}))
             conn.close()
-            for path in ('/api/dashboard', '/api/config', '/api/settings', '/api/history'):
+            for path in ('/api/dashboard', '/api/config', '/api/settings', '/api/history', '/api/emporia/live'):
                 response, _, conn = self.request('GET', path)
                 self.assertEqual(response.status, 401, path)
                 conn.close()
@@ -246,6 +246,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(response.status, 404)
         response, data, _ = self.request('GET', '/api/emporia/history?kind=nope&start=x&end=y', connection=conn)
         self.assertEqual(response.status, 200)  # errors surface in the payload, like before
+        self.assertIn('error', json.loads(data))
+        response, data, _ = self.request('GET', '/api/emporia/live?kind=emporia_vue&minutes=abc', connection=conn)
+        self.assertEqual(response.status, 200)  # history is unconfigured here; the reason rides the payload
         self.assertIn('error', json.loads(data))
         conn.close()
 

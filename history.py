@@ -340,6 +340,45 @@ def emporia_series(kind, resolution, start, end, zone='UTC', device=None):
             'device_id': device or '', 'series': series}
 
 
+LIVE_WINDOW_MINUTES = 30
+LIVE_MAX_MINUTES = 240
+
+
+def emporia_live(kind, minutes=LIVE_WINDOW_MINUTES, device=None):
+    """Raw power samples for the live view: near-live watts over the last few minutes.
+
+    The energy chart buckets samples into kWh; the live view instead replays the most
+    recent power readings as they were recorded, so the graph tracks the house load.
+    """
+    if kind not in EMPORIA_CHART_KEY:
+        raise HistoryError('Choose an Emporia Vue or Emporia EV Charger integration first.')
+    if settings() is None:
+        raise HistoryError('The Emporia tab charts the Postgres history, which is not configured. '
+                           'Set the LABLOOM_PG_* variables on the container to start recording samples.')
+    minutes = min(LIVE_MAX_MINUTES, max(1, int(minutes)))
+    end = datetime.now(timezone.utc)
+    devices = sorted({str(row[0]) for row in device_rows(kind, end - timedelta(minutes=minutes), end)
+                      if row and row[0]})
+    if device not in devices:
+        device = devices[0] if devices else None
+    device_filter = ''
+    params = {'kind': kind, 'minutes': minutes}
+    if device:
+        device_filter = "AND (s.values ->> 'device') = :device"
+        params['device'] = device
+    rows = _run(f"""
+SELECT EXTRACT(EPOCH FROM s.captured_at)::float8, (s.values ->> 'power')::float8
+FROM labloom_samples s
+WHERE s.kind = :kind {device_filter}
+  AND s.captured_at >= now() - make_interval(mins => :minutes)
+  AND jsonb_typeof(s.values -> 'power') = 'number'
+ORDER BY s.captured_at
+""".strip(), params)
+    return {'minutes': minutes, 'devices': [{'device_id': item, 'name': item} for item in devices],
+            'device_id': device or '',
+            'points': [{'t': round(float(stamp), 1), 'w': round(float(watts), 1)} for stamp, watts in rows]}
+
+
 def series(service_id, hours=24, points=POINTS, metrics=('power', 'rate')):
     """Return at most one average per visible metric per time bucket."""
     keys = sorted(set(metrics) & {'power', 'rate'})

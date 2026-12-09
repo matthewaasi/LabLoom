@@ -137,6 +137,24 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(params['points'], 4)
         self.assertEqual(params['keys'], ['power'])
 
+    def test_live_view_returns_recent_power_points(self):
+        recorder = Recorder()
+        recorder.device_rows = [('V1',)]
+        recorder.rows = [(1000.0, 1200.0), (1020.0, 1500.5)]
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            data = history.emporia_live('emporia_vue', 30)
+        self.assertEqual(data['minutes'], 30)
+        self.assertEqual(data['device_id'], 'V1')
+        self.assertEqual(data['points'], [{'t': 1000.0, 'w': 1200.0}, {'t': 1020.0, 'w': 1500.5}])
+        # Out-of-range windows clamp instead of failing.
+        recorder.calls.clear()
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            history.emporia_live('emporia_vue', 0)
+        windows = [params for sql, params in recorder.calls if isinstance(sql, str) and 'make_interval(mins' in sql]
+        self.assertEqual(windows[0]['minutes'], 1)
+        with self.assertRaises(history.HistoryError):
+            history.emporia_live('not_a_kind', 30)
+
     def test_sql_uses_pg8000_named_placeholders(self):
         """Guard the placeholder style: pg8000.native binds :name params, not DB-API %s."""
         try:

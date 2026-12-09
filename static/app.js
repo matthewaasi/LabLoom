@@ -646,6 +646,7 @@ async function showSession() {
     state.historyEnabled = false;
     cardCache.clear();
     emporia.series = [];
+    emporia.live = [];
     emporia.devices = [];
     emporia.device = '';
     emporia.drill = null;
@@ -835,7 +836,62 @@ function renderBanner() {
 }
 
 // ---- Emporia history viewer: charts the Postgres sample history, not the Emporia cloud ----
-const emporia = { kind: '', preset: 'today', drill: null, devices: [], device: '', series: [], error: '', busy: false };
+// The Live preset replays recent power samples as a near-live watt graph; the other
+// presets bucket the same samples into kWh energy bars.
+const EMPORIA_LIVE_MINUTES = 30;
+const emporia = { kind: '', preset: 'live', drill: null, devices: [], device: '', series: [], live: [], error: '', busy: false };
+
+const emporiaWatts = value => Math.abs(value) >= 1000 ? `${(value / 1000).toFixed(2)} kW` : `${Math.round(value)} W`;
+
+// A line chart of the raw power samples inside the live window, newest at the right.
+function emporiaLiveChart(points, minutes) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 960 300');
+  svg.setAttribute('class', 'emporia-svg');
+  svg.setAttribute('role', 'img');
+  const left = 58, right = 8, top = 16, bottom = 46;
+  const plotW = 960 - left - right, plotH = 300 - top - bottom;
+  const now = Date.now();
+  const start = now - minutes * 60_000;
+  const max = Math.max(...points.map(point => point.w), 1);
+  const yTitle = document.createElementNS(ns, 'text');
+  yTitle.setAttribute('x', 14); yTitle.setAttribute('y', top + plotH / 2);
+  yTitle.setAttribute('text-anchor', 'middle');
+  yTitle.setAttribute('transform', `rotate(-90 14 ${top + plotH / 2})`);
+  yTitle.setAttribute('class', 'emporia-axis');
+  yTitle.textContent = 'Watts';
+  svg.append(yTitle);
+  for (const fraction of [0, 0.5, 1]) {
+    const y = top + plotH - fraction * plotH;
+    const grid = document.createElementNS(ns, 'line');
+    grid.setAttribute('x1', left); grid.setAttribute('x2', 960 - right);
+    grid.setAttribute('y1', y); grid.setAttribute('y2', y);
+    grid.setAttribute('class', 'emporia-grid');
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', left - 6); label.setAttribute('y', y + 4);
+    label.setAttribute('text-anchor', 'end');
+    label.setAttribute('class', 'emporia-axis');
+    label.textContent = Math.round(max * fraction);
+    svg.append(grid, label);
+  }
+  const xAt = stamp => left + Math.min(1, Math.max(0, (stamp * 1000 - start) / (now - start))) * plotW;
+  const line = document.createElementNS(ns, 'polyline');
+  line.setAttribute('class', 'emporia-live-line');
+  line.setAttribute('points', points.map(point =>
+    `${xAt(point.t).toFixed(1)},${(top + plotH - (Math.min(max, point.w) / max) * plotH).toFixed(1)}`).join(' '));
+  svg.append(line);
+  for (const [text, fraction] of [[`-${minutes}m`, 0], [`-${Math.round(minutes / 2)}m`, 0.5], ['now', 1]]) {
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', left + fraction * plotW);
+    label.setAttribute('y', top + plotH + 18);
+    label.setAttribute('text-anchor', fraction === 0 ? 'start' : fraction === 1 ? 'end' : 'middle');
+    label.setAttribute('class', 'emporia-axis');
+    label.textContent = text;
+    svg.append(label);
+  }
+  return svg;
+}
 
 function emporiaRanges() {
   const now = new Date();
@@ -880,23 +936,32 @@ async function loadEmporia() {
   }
   const request = ++emporiaRequest;
   emporia.busy = true;
+  const liveView = emporia.preset === 'live' && !emporia.drill;
   try {
-    const {resolution, start, end} = emporiaWindow();
-    const params = new URLSearchParams({kind: emporia.kind, resolution,
-      start: emporiaStamp(start), end: emporiaStamp(end),
-      tz: Intl.DateTimeFormat().resolvedOptions().timeZone});
+    const params = new URLSearchParams({kind: emporia.kind});
+    if (liveView) {
+      params.set('minutes', EMPORIA_LIVE_MINUTES);
+    } else {
+      const {resolution, start, end} = emporiaWindow();
+      params.set('resolution', resolution);
+      params.set('start', emporiaStamp(start));
+      params.set('end', emporiaStamp(end));
+      params.set('tz', Intl.DateTimeFormat().resolvedOptions().timeZone);
+    }
     if (emporia.device) params.set('device_id', emporia.device);
-    const data = await api('emporia/history?' + params.toString());
+    const data = await api((liveView ? 'emporia/live?' : 'emporia/history?') + params.toString());
     if (request !== emporiaRequest) return;
     if (data.error) throw new Error(data.error);
     emporia.error = '';
     emporia.devices = data.devices || [];
     emporia.device = data.device_id || '';
-    emporia.series = data.series || [];
+    emporia.live = liveView ? (data.points || []) : [];
+    emporia.series = liveView ? [] : (data.series || []);
   } catch (error) {
     if (request !== emporiaRequest) return;
     emporia.error = error.message;
     emporia.series = [];
+    emporia.live = [];
   } finally {
     if (request === emporiaRequest) emporia.busy = false;
   }
@@ -1064,7 +1129,7 @@ function renderEmporia() {
   }));
   if (emporia.device) deviceSelect.value = emporia.device;
   const ranges = $('#emporia-range');
-  ranges.replaceChildren(...[['today', 'Today'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([id, label]) => {
+  ranges.replaceChildren(...[['live', 'Live'], ['today', 'Today'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([id, label]) => {
     const node = button(label, () => {
       emporia.preset = id;
       emporia.drill = null;
@@ -1081,6 +1146,19 @@ function renderEmporia() {
   if (emporia.error) {
     summary.textContent = emporia.error;
     chart.replaceChildren();
+    return;
+  }
+  if (emporia.preset === 'live' && !emporia.drill) {
+    const empty = emporia.busy ? 'Loading…' : `No power samples in the last ${EMPORIA_LIVE_MINUTES} minutes.`;
+    if (emporia.live.length > 1) {
+      const last = emporia.live[emporia.live.length - 1].w;
+      const average = emporia.live.reduce((sum, point) => sum + point.w, 0) / emporia.live.length;
+      summary.textContent = `${emporiaWatts(last)} now · ${emporiaWatts(average)} average · last ${EMPORIA_LIVE_MINUTES}m`;
+      chart.replaceChildren(emporiaLiveChart(emporia.live, EMPORIA_LIVE_MINUTES));
+    } else {
+      summary.textContent = '';
+      chart.replaceChildren(element('p', empty, 'field-help'));
+    }
     return;
   }
   const buckets = emporiaBuckets();

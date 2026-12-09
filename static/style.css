@@ -107,6 +107,7 @@ body.banner-visible main, body.banner-visible .footer { padding-bottom: calc(var
 #emporia-chart { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: .6rem; margin-top: .6rem; }
 .emporia-svg { display: block; width: 100%; height: auto; }
 .emporia-grid { stroke: var(--line); stroke-width: 1; }
+.emporia-live-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
 .emporia-axis { fill: var(--muted); font-size: 12px; }
 .emporia-hit { fill: transparent; }
 .emporia-hit.drill { cursor: pointer; }
