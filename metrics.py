@@ -38,6 +38,8 @@ SPEC = {
     'jellyfin': ('*playing:Playing|*paused:Paused|*transcodes:Transcodes|now:Now playing|libraries:Library counts|recent:Recently added'),
     'plex': ('*playing:Playing|*paused:Paused|*transcodes:Transcodes|now:Now playing|local:Local streams|remote:Remote streams|'
              'libraries:Library counts|recent:Recently added'),
+    'seerr': ('*pending:Pending requests|*approved:Approved requests|*available:Available requests|failed:Failed requests|'
+              'total:All requests|issues:Open issues|recent:Recent requests'),
     'audiobookshelf': ('*items:Library items|*duration:Audio hours|*storage:Library storage|libraries:Libraries|authors:Authors|'
                        'recent:Recently added|progress:Continue Listening|today:Listening today|all_time:Listening all time'),
     'immich': ('*photos:Photos|*videos:Videos|*free:Disk free|*failed:Failed jobs|storage:Media storage|jobs:Jobs by type|users:Usage by user'),
@@ -539,6 +541,32 @@ def plex(config, r):
              lambda root: {'recent': [details(item.get('grandparentTitle'), item.get('title')) for item in list(root)[:5]]})
 
 
+def seerr(config, r):
+    r.headers = {'X-Api-Key': config['key']}
+    root = '/api/v1'
+
+    # Each status is a separate take=1 count query, so one failing filter or an
+    # older Seerr build without it cannot blank the whole card.
+    def status_count(ident, filter_name):
+        r.source((ident,), lambda: r.get(query(root + '/request', filter=filter_name, take=1)),
+                 lambda data: {ident: data['pageInfo']['results']})
+    status_count('pending', 'pending')
+    status_count('approved', 'approved')
+    status_count('available', 'available')
+    status_count('failed', 'failed')
+    status_count('total', 'all')
+    r.source(('issues',), lambda: r.get(query(root + '/issue', filter='open', take=1)),
+             lambda data: {'issues': data['pageInfo']['results']})
+
+    def recent(data):
+        rows = []
+        for item in data['results'][:5]:
+            kind = {'movie': 'Movie', 'tv': 'Series'}.get(item.get('type'), item.get('type'))
+            rows.append(details(kind, (item.get('requestedBy') or {}).get('displayName')))
+        return {'recent': rows}
+    r.source(('recent',), lambda: r.get(query(root + '/request', take=5, sort='added', sortDirection='desc')), recent)
+
+
 def audiobookshelf(config, r):
     r.headers = {'Authorization': f"Bearer {config['key']}"}
     libraries = r.get('/api/libraries')['libraries']
@@ -1013,7 +1041,7 @@ def unraid_host():
 
 
 READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
-           'jellyfin': jellyfin, 'plex': plex, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi,
+           'jellyfin': jellyfin, 'plex': plex, 'seerr': seerr, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi,
            'emporia_vue': emporia_vue, 'emporia_evse': emporia_evse}
 
 

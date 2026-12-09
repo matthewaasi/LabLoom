@@ -12,8 +12,8 @@ const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true
 const defaults = {
   apcups: ['tcp', 3551], audiobookshelf: ['http', 13378], deluge: ['http', 8112],
   immich: ['http', 2283], jellyfin: ['http', 8096], lidarr: ['http', 8686], plex: ['http', 32400],
-  qbittorrent: ['http', 8080], radarr: ['http', 7878], sabnzbd: ['http', 8080], slskd: ['http', 5030],
-  sonarr: ['http', 8989], unifi: ['https', 443]
+  qbittorrent: ['http', 8080], radarr: ['http', 7878], sabnzbd: ['http', 8080], seerr: ['http', 5055],
+  slskd: ['http', 5030], sonarr: ['http', 8989], unifi: ['https', 443]
 };
 // Integrations that sign in to a cloud account instead of a service address.
 const cloudKinds = ['emporia_vue', 'emporia_evse'];
@@ -219,7 +219,7 @@ function card(service) {
     const icon = element('img', undefined, 'badge service-icon');
     icon.alt = '';
     icon.loading = 'lazy'; // offscreen cards never fetch their icon until scrolled into view
-    const vector = ['jellyfin', 'sabnzbd', ...cloudKinds].includes(service.kind);
+    const vector = ['jellyfin', 'sabnzbd', 'seerr', ...cloudKinds].includes(service.kind);
     icon.src = '/icons/' + service.kind + (vector ? '.svg' : '.png');
     top.append(icon);
   } else {

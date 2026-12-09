@@ -171,6 +171,51 @@ class MetricsTests(unittest.TestCase):
         for headers in seen:
             self.assertEqual(headers, {'Authorization': 'MediaBrowser Token="token"'})
 
+    def test_seerr_counts_issues_and_recent_requests(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        counts = {'pending': 3, 'approved': 2, 'available': 1, 'failed': 1, 'all': 12}
+        seen = []
+
+        def request(path, **kwargs):
+            seen.append(kwargs.get('headers'))
+            params = parse_qs(urlsplit(path).query)
+            if urlsplit(path).path == '/api/v1/issue':
+                return {'pageInfo': {'results': 2}, 'results': []}
+            if 'filter' not in params:  # the recent-request listing carries rows
+                return {'pageInfo': {'results': 12}, 'results': [
+                    {'type': 'movie', 'requestedBy': {'displayName': 'Robin'}},
+                    {'type': 'tv', 'requestedBy': None},
+                ]}
+            return {'pageInfo': {'results': counts[params['filter'][0]]}, 'results': []}
+
+        with patch('metrics.Client.request', side_effect=request):
+            metrics, _, notes = collect_metrics({'kind': 'seerr', 'url': 'http://lab.test', 'key': 'token',
+                                                 'metrics': ['pending', 'approved', 'available', 'failed',
+                                                             'total', 'issues', 'recent']})
+        self.assertEqual((metrics['Pending requests'], metrics['Approved requests'], metrics['Available requests']),
+                         (3, 2, 1))
+        self.assertEqual(metrics['Failed requests'], 1)
+        self.assertEqual(metrics['All requests'], 12)
+        self.assertEqual(metrics['Open issues'], 2)
+        self.assertEqual(metrics['Recent requests'], ['Movie · Robin', 'Series'])
+        self.assertEqual(notes, {})
+        self.assertTrue(seen)
+        for headers in seen:
+            self.assertEqual(headers, {'X-Api-Key': 'token'})
+
+    def test_seerr_survives_a_failing_status_filter(self):
+        def request(path, **kwargs):
+            if 'filter=failed' in path:
+                raise ValueError('Access denied')
+            return {'pageInfo': {'results': 4}, 'results': []}
+        with patch('metrics.Client.request', side_effect=request):
+            metrics, _, notes = collect_metrics({'kind': 'seerr', 'url': 'http://lab.test', 'key': 'token',
+                                                 'metrics': ['pending', 'failed']})
+        self.assertEqual(metrics['Pending requests'], 4)
+        self.assertIsNone(metrics['Failed requests'])
+        self.assertEqual(notes['Failed requests'], 'Access denied')
+
     def test_audiobookshelf_rollup_and_progress(self):
         path = '/api/libraries/first'
         metrics, options = collect('audiobookshelf', {

@@ -25,6 +25,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Deluge | WebUI password | Daemon connection, rates, torrent states, peers and disk space |
 | Jellyfin | API key | Playing, paused, transcodes, libraries, recently added and session details |
 | Plex | Plex server token | Playing, paused, transcodes, local/remote streams, libraries and session details |
+| Seerr | API key from Seerr settings | Pending, approved, available and failed request counts, open issues and recent requests |
 | Audiobookshelf | API token | Library item count, hours, storage, authors, recent titles and listening stats |
 | Immich | API key with permissions for the selected metrics | Counts, storage, jobs and usage |
 | UniFi | Local Network API key; optional local view-only account for WAN health | Devices, gateway health, connected clients and available WAN telemetry |
@@ -111,4 +112,4 @@ For new integrations, LabLoom prefills the host from the address you opened in y
 
 Every downloader labels its active transfer count **Active downloads**, and cards in the Downloads section turn green while that count is above zero.
 
-Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Lidarr](https://github.com/Lidarr/Lidarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), [Immich](https://github.com/immich-app/immich), and [SABnzbd](https://github.com/sabnzbd/sabnzbd/blob/develop/icons/logo-arrow.svg) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, UniFi, and APC. Brand marks belong to their respective owners.
+Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Lidarr](https://github.com/Lidarr/Lidarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), [Immich](https://github.com/immich-app/immich), and [SABnzbd](https://github.com/sabnzbd/sabnzbd/blob/develop/icons/logo-arrow.svg) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, Seerr, UniFi, and APC. Brand marks belong to their respective owners.

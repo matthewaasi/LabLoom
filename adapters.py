@@ -18,6 +18,7 @@ CATALOG = {
     'deluge': ('Deluge', 'Downloads', ['password']),
     'jellyfin': ('Jellyfin', 'Media', ['key']),
     'plex': ('Plex', 'Media', ['key']),
+    'seerr': ('Seerr', 'Media', ['key']),
     'audiobookshelf': ('Audiobookshelf', 'Media', ['key']),
     'immich': ('Immich', 'Media', ['key']),
     'unifi': ('UniFi WAN', 'Infrastructure', ['key', 'site_id', 'device_id']),
