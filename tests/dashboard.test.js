@@ -37,7 +37,7 @@ test('sparklines expire, recover from errors and skip non-history services', asy
   const app = dashboard();
   let requests = 0;
   app.setApi(async url => {
-    assert.equal(url, 'history?id=vue&hours=24');
+    assert.equal(url, 'history?id=vue&hours=0.25');
     requests++;
     return requests === 2 ? {error: 'temporary'} : {series: {power: requests}};
   });

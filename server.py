@@ -459,7 +459,9 @@ class Handler(BaseHTTPRequestHandler):
             params = parse_qs(urlsplit(self.path).query)
             service_id = (params.get('id') or [''])[0]
             try:
-                hours = min(720, max(1, int((params.get('hours') or ['24'])[0])))
+                # Fractional hours are allowed so card sparklines can chart a short
+                # live window; one minute is the smallest window worth querying.
+                hours = min(720, max(1 / 60, float((params.get('hours') or ['24'])[0])))
             except ValueError:
                 hours = 24
             with LOCK:

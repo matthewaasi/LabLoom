@@ -198,7 +198,12 @@ function sparkline(points) {
   const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
   line.setAttribute('points', coords.join(' '));
   const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-  title.textContent = `Last 24h · ${format(low)} – ${format(high)}`;
+  // Name the plotted window from the data itself so the label follows whatever
+  // range the card requested (the live 15-minute window, not a hardcoded 24h).
+  const spanMinutes = (points[points.length - 1][0] - points[0][0]) / 60;
+  const windowLabel = spanMinutes >= 90 ? `Last ${(spanMinutes / 60).toFixed(1).replace(/\.0$/, '')}h`
+    : spanMinutes >= 1 ? `Last ${Math.round(spanMinutes)}m` : 'Last minute';
+  title.textContent = `${windowLabel} · ${format(low)} – ${format(high)}`;
   svg.append(title, line);
   return svg;
 }
@@ -572,11 +577,13 @@ async function loadSeries(force = false) {
   try {
     for (const {id} of targets) {
       try {
-        const data = await api('history?id=' + encodeURIComponent(id) + '&hours=24');
+        // A short window keeps the card sparkline near-live: Emporia samples land
+        // every polling interval, so fifteen minutes stay fresh without a big query.
+        const data = await api('history?id=' + encodeURIComponent(id) + '&hours=0.25');
         if (request !== seriesRequest) return;
         if (data.error) throw new Error(data.error);
         state.series[id] = data.series || {};
-        state.seriesAt[id] = Date.now() + 60_000;
+        state.seriesAt[id] = Date.now() + 30_000;
       } catch {
         if (request !== seriesRequest) return;
         state.seriesAt[id] = Date.now() + 15_000;

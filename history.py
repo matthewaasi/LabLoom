@@ -380,7 +380,11 @@ ORDER BY s.captured_at
 
 
 def series(service_id, hours=24, points=POINTS, metrics=('power', 'rate')):
-    """Return at most one average per visible metric per time bucket."""
+    """Return at most one average per visible metric per time bucket.
+
+    hours accepts fractional values so card sparklines can chart a short live window
+    (the overview cards request fifteen minutes) instead of a whole day.
+    """
     keys = sorted(set(metrics) & {'power', 'rate'})
     if not keys:
         return {}
@@ -391,7 +395,7 @@ WHERE service_id = :service_id AND captured_at > now() - make_interval(hours => 
   AND captured_at <= now() AND jsonb_typeof(values -> metric) = 'number'
 GROUP BY metric, floor(EXTRACT(EPOCH FROM (now() - captured_at)) * CAST(:points AS integer) / (:hours * 3600))
 ORDER BY 2
-""".strip(), dict(service_id=service_id, keys=keys, hours=int(hours), points=max(1, int(points))))
+""".strip(), dict(service_id=service_id, keys=keys, hours=float(hours), points=max(1, int(points))))
     output = {}
     for metric, stamp, average in rows:
         output.setdefault(metric, []).append([round(float(stamp)), round(float(average), 3)])

@@ -75,7 +75,7 @@ When the Unraid Host integration reports fresh samples, LabLoom pins a banner to
 
 ### Metric history in Postgres (optional)
 
-LabLoom normally keeps only the latest snapshot of each service in memory. When you give it a Postgres database, it also stores numeric metric samples and draws 24-hour sparklines on cards that have them. History is off until you set connection variables on the container:
+LabLoom normally keeps only the latest snapshot of each service in memory. When you give it a Postgres database, it also stores numeric metric samples and draws near-live sparklines on cards that have them. The Emporia card sparklines chart the last 15 minutes of power so they track current draw rather than a whole day. History is off until you set connection variables on the container:
 
 | Variable | Purpose |
 | --- | --- |

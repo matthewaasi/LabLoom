@@ -155,6 +155,14 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaises(history.HistoryError):
             history.emporia_live('not_a_kind', 30)
 
+    def test_series_accepts_fractional_hours(self):
+        recorder = Recorder()
+        recorder.rows = [('power', 100.0, 1200.0)]
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            samples = history.series('abc', hours=0.25, points=4, metrics=['power'])
+        self.assertEqual(samples, {'power': [[100, 1200.0]]})
+        self.assertEqual(recorder.calls[-1][1]['hours'], 0.25)
+
     def test_sql_uses_pg8000_named_placeholders(self):
         """Guard the placeholder style: pg8000.native binds :name params, not DB-API %s."""
         try:
