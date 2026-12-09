@@ -47,9 +47,11 @@ SESSIONS = {}
 ATTEMPTS = {}
 CACHE = {}
 POLL_STATE = {}
+CLIENT_SEEN = 0.0  # last signed-in dashboard poll; the open dashboard refreshes every two seconds
 STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_intervals': {}}
 POLL_DEFAULTS = {kind: {'unraid': 2, 'unifi': 4}.get(kind, 20) for kind in CATALOG}
 POLL_MIN, POLL_MAX = 2, 3600
+CLIENT_IDLE_AFTER = 30  # grace window: polls every two seconds keep an open dashboard "active"
 BANNER_METRICS = ('cpu', 'ram', 'ram_available', 'video', 'render', 'copy', 'enhance')
 MAX_POST = 32768
 COMPRESS_MIN = 512  # below this, gzipping costs more than it saves
@@ -282,12 +284,23 @@ def sweep():
             del ATTEMPTS[address]
 
 
+def mark_client():
+    """Note that a signed-in dashboard just polled, so non-Emporia collection stays on."""
+    global CLIENT_SEEN
+    CLIENT_SEEN = time.time()
+
+
 def schedule():
     with LOCK:
         now = time.time()
         intervals = STATE.get('poll_intervals', {})
+        client_open = now - CLIENT_SEEN < CLIENT_IDLE_AFTER
         for record in STATE['services']:
             if record['kind'] == 'link':  # retired integration; stop polling leftovers from old state files
+                continue
+            if not client_open and record['kind'] not in EMPORIA:
+                # Only Emporia samples around the clock; the rest pause while no one is
+                # watching so an idle instance does not keep knocking on every service.
                 continue
             cached = CACHE.get(record['id'], {})
             interval = intervals.get(record['kind'], POLL_DEFAULTS.get(record['kind'], 20))
@@ -433,6 +446,7 @@ class Handler(BaseHTTPRequestHandler):
                                       'history_days': days, 'history': history.status(),
                                       'unraid_banner': banner})
         if path == '/api/dashboard':
+            mark_client()
             schedule()
             with LOCK:
                 services = [service_view(item) for item in STATE['services'] if item['kind'] != 'link']
@@ -662,10 +676,11 @@ if __name__ == '__main__':
     signal.signal(signal.SIGTERM, request_shutdown)
     signal.signal(signal.SIGINT, request_shutdown)
 
-    # Collection must not depend on an open dashboard: this background tick runs the
-    # same schedule() pass a browser poll triggers, so integrations keep sampling and
-    # Postgres keeps recording 24/7 while the process runs. schedule() is LOCK-guarded
-    # and throttled per integration, so a concurrent /api/dashboard call is harmless.
+    # Emporia must sample around the clock even with no browser open, so a background
+    # tick runs the same schedule() pass a browser poll triggers. Other integrations
+    # only sample while a dashboard is open (or was seen within CLIENT_IDLE_AFTER);
+    # schedule() is LOCK-guarded and throttled per integration, so a concurrent
+    # /api/dashboard call is harmless.
     stop_ticker = Event()
 
     def ticker():

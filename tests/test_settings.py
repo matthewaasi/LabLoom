@@ -49,10 +49,31 @@ class SettingsTests(unittest.TestCase):
         cache = {key: {'checked': 100} for key in ('slow', 'fast')}
         with patch.object(server, 'STATE', {'services': services, 'poll_intervals': {'slskd': 30, 'unifi': 5}}), patch.object(
             server, 'CACHE', cache,
-        ), patch.object(server.time, 'time', return_value=106), patch.object(server.WORKERS, 'submit') as submit:
+        ), patch.object(server, 'CLIENT_SEEN', 101), patch.object(server.time, 'time', return_value=106), patch.object(
+            server.WORKERS, 'submit') as submit:
             server.schedule()
             submit.assert_called_once_with(server.collect, services[1])
             self.assertNotIn('link', cache)
+
+    def test_scheduler_pauses_non_emporia_when_no_client_is_open(self):
+        services = [{'id': 'slow', 'kind': 'slskd'}, {'id': 'vue', 'kind': 'emporia_vue'},
+                    {'id': 'evse', 'kind': 'emporia_evse'}]
+        stale = {key: {'checked': 100} for key in ('slow', 'vue', 'evse')}
+        with patch.object(server, 'STATE', {'services': services, 'poll_intervals': {}}), patch.object(
+            server, 'CACHE', stale,
+        ), patch.object(server, 'CLIENT_SEEN', 0.0), patch.object(server.time, 'time', return_value=1000), \
+                patch.object(server.WORKERS, 'submit') as submit:
+            server.schedule()
+            polled = {call.args[1]['id'] for call in submit.call_args_list}
+            self.assertEqual(polled, {'vue', 'evse'})  # Emporia samples 24/7; the rest wait for a client
+        cache = {key: {'checked': 100} for key in ('slow', 'vue', 'evse')}
+        with patch.object(server, 'STATE', {'services': services, 'poll_intervals': {}}), patch.object(
+            server, 'CACHE', cache,
+        ), patch.object(server, 'CLIENT_SEEN', 999), patch.object(server.time, 'time', return_value=1000), \
+                patch.object(server.WORKERS, 'submit') as submit:
+            server.schedule()
+            polled = {call.args[1]['id'] for call in submit.call_args_list}
+            self.assertEqual(polled, {'slow', 'vue', 'evse'})  # a recent dashboard poll resumes everything
 
     def test_collect_failure_clears_the_running_flag(self):
         # A worker exception must not wedge the integration out of future polling.
