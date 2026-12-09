@@ -67,7 +67,9 @@ test('the live preset replays near-live power samples', async () => {
   app.emporia.preset = 'today';
   await app.loadEmporia();
   assert.match(url, /^emporia\/history\?kind=emporia_vue&resolution=HOURS&start=/);
-  assert.deepEqual(app.emporia.live, []);
+  // The cleared array is created inside the app's vm context; deepStrictEqual
+  // rejects it as a different realm's Array even when empty, so check length.
+  assert.equal(app.emporia.live.length, 0);
 });
 
 test('drills use local exclusive calendar boundaries', () => {
