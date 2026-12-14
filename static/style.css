@@ -87,6 +87,8 @@ dl .metric-unavailable dd {
 }
 /* Downloads group: everything turns green while a download is active */
 .card.downloads-active, .card.downloads-active dt, .card.downloads-active dd { color: #5ee08a; }
+/* slskd: card turns cyan while any private message is unread */
+.card.messages-active, .card.messages-active dt, .card.messages-active dd { color: #5cd6f0; }
 /* View tabs */
 .tabs { display: flex; gap: .3rem; margin-right: .4rem; }
 .tabs .tab.active { background: var(--accent); color: #161b35; border-color: var(--accent); font-weight: 700; }

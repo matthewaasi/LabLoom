@@ -218,7 +218,9 @@ function card(service) {
   const result = service.snapshot;
   // Downloads group: green everything while something is actively downloading.
   const downloading = service.group === 'Downloads' && Number(result.metrics?.['Active downloads']) > 0;
-  const article = element('article', undefined, 'card' + (attention(service) ? ' attention' : '') + (downloading ? ' downloads-active' : ''));
+  // slskd: cyan the card while any private message is unacknowledged.
+  const unread = service.kind === 'slskd' && Number(result.metrics?.['Unread messages']) > 0;
+  const article = element('article', undefined, 'card' + (attention(service) ? ' attention' : '') + (downloading ? ' downloads-active' : '') + (unread ? ' messages-active' : ''));
   const top = element('div', undefined, 'card-head');
   if (defaults[service.kind] || cloudKinds.includes(service.kind)) {
     const icon = element('img', undefined, 'badge service-icon');
