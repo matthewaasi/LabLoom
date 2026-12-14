@@ -87,6 +87,20 @@ class MetricsTests(unittest.TestCase):
         metrics, _ = collect('slskd', responses, metrics=['down_rate', 'up_rate'])
         self.assertEqual((metrics['Download rate'], metrics['Upload rate']), ('8.39 Mbps', '4.19 Mbps'))
 
+    def test_slskd_unread_messages_sums_conversations(self):
+        responses = {'/api/v0/application': {'server': {'isConnected': True}},
+                     '/api/v0/conversations': [
+            {'username': 'alice', 'unAcknowledgedMessageCount': 3, 'hasUnAcknowledgedMessages': True},
+            {'username': 'bob', 'unAcknowledgedMessageCount': 0, 'hasUnAcknowledgedMessages': False},
+            {'username': 'carol', 'hasUnAcknowledgedMessages': True},
+        ]}
+        metrics, _ = collect('slskd', responses, metrics=['messages'])
+        self.assertEqual(metrics, {'Unread messages': 3})
+
+        responses['/api/v0/conversations'] = ValueError('Access denied')
+        metrics, _ = collect('slskd', responses, metrics=['messages'])
+        self.assertEqual(metrics, {'Unread messages': None})
+
     def test_torrent_clients(self):
         qbit, _ = collect('qbittorrent', {
             '/api/v2/transfer/info': {'dl_info_speed': 123, 'up_info_speed': 456},

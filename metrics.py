@@ -25,7 +25,7 @@ SPEC = {
                'owned:Artists with files|upcoming:Albums releasing (7 days)|artists:Monitored artists|space:Free space by root folder|queue:Queue details'),
     'slskd': ('*connection:Soulseek connection|*down:Active downloads|*up:Active uploads|*queued:Queued downloads|'
               'queued_uploads:Queued uploads|down_rate:Download rate|up_rate:Upload rate|rates:Download / upload rates|failed:Failed transfers|'
-              'shared:Shared files|scan:Share scan|transfers:Active transfers'),
+              'shared:Shared files|scan:Share scan|transfers:Active transfers|messages:Unread messages'),
     'qbittorrent': ('*down_rate:Download rate|*up_rate:Upload rate|*down:Active downloads|*seeding:Seeding|'
                     'rates:Download / upload rates|stalled:Stalled torrents|errors:Errored torrents|paused:Paused torrents|space:Download volume free|'
                     'received:Downloaded this session|sent:Uploaded this session|torrents:Active torrents'),
@@ -289,6 +289,13 @@ def slskd(config, r):
                 'shared': shares.get('fileCount', shares.get('files')),
                 'scan': shares.get('scanState') if scanning is None else 'Scanning' if scanning else 'Idle'}
     r.source(('connection', 'shared', 'scan'), lambda: r.get(root + '/application'), application, probe=True)
+    if 'messages' in r.ids:
+        # slskd tracks read state for private conversations; sum the unacknowledged counts.
+        def unread(data):
+            conversations = data.get('conversations') if isinstance(data, dict) else data
+            return {'messages': sum(int(conversation.get('unAcknowledgedMessageCount') or 0)
+                                    for conversation in conversations or [])}
+        r.source(('messages',), lambda: r.get(root + '/conversations'), unread)
     results = {}
     totals = {}
     def summarize(users, direction):
