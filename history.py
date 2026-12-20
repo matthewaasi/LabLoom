@@ -8,6 +8,7 @@ The pg8000 driver is imported lazily, so development and tests run without it.
 import json
 import os
 import ssl
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from threading import Lock
@@ -344,11 +345,42 @@ LIVE_WINDOW_MINUTES = 30
 LIVE_MAX_MINUTES = 240
 
 
+def live_circuits(rows):
+    """Group Vue snapshots by hardware channel, including older name-keyed samples."""
+    names = {}
+    channels_by_label = {}
+    for _, values in rows:
+        for channel, label in (values.get('labels') or {}).items():
+            if channel.startswith('branch:') and label:
+                names[channel] = label
+                channels_by_label.setdefault((values.get('device'), label), set()).add(channel)
+
+    circuits = {}
+    for stamp, values in rows:
+        for key, watts in values.items():
+            if not key.startswith(('branch:', 'circuit:')) or type(watts) not in (int, float):
+                continue
+            channel = key
+            if key.startswith('circuit:'):
+                candidates = channels_by_label.get((values.get('device'), key.removeprefix('circuit:')), ())
+                if len(candidates) == 1:
+                    channel = next(iter(candidates))
+                    if type(values.get(channel)) in (int, float):
+                        continue
+            circuits.setdefault(channel, []).append({'t': round(stamp, 1), 'w': round(watts, 1)})
+
+    labels = {key: names.get(key) or (f"Circuit {key.removeprefix('branch:')}" if key.startswith('branch:')
+                                     else key.removeprefix('circuit:')) for key in circuits}
+    counts = Counter(labels.values())
+    return [{'id': key, 'name': f"{name} ({key.removeprefix('branch:')})" if counts[name] > 1 else name,
+             'points': circuits[key]} for key, name in sorted(labels.items())]
+
+
 def emporia_live(kind, minutes=LIVE_WINDOW_MINUTES, device=None):
     """Raw power samples for the live view: near-live watts over the last few minutes.
 
     The energy chart buckets samples into kWh; the live view instead replays the most
-    recent power readings as they were recorded, so the graph tracks the house load.
+    recent power readings as they were recorded, including the Vue's branch circuits.
     """
     if kind not in EMPORIA_CHART_KEY:
         raise HistoryError('Choose an Emporia Vue or Emporia EV Charger integration first.')
@@ -367,16 +399,18 @@ def emporia_live(kind, minutes=LIVE_WINDOW_MINUTES, device=None):
         device_filter = "AND (s.values ->> 'device') = :device"
         params['device'] = device
     rows = _run(f"""
-SELECT EXTRACT(EPOCH FROM s.captured_at)::float8, (s.values ->> 'power')::float8
+SELECT EXTRACT(EPOCH FROM s.captured_at)::float8, s.values
 FROM labloom_samples s
 WHERE s.kind = :kind {device_filter}
   AND s.captured_at >= now() - make_interval(mins => :minutes)
-  AND jsonb_typeof(s.values -> 'power') = 'number'
+  AND s.captured_at <= now()
 ORDER BY s.captured_at
 """.strip(), params)
+    points = [{'t': round(stamp, 1), 'w': round(values['power'], 1)} for stamp, values in rows
+              if type(values.get('power')) in (int, float)]
     return {'minutes': minutes, 'devices': [{'device_id': item, 'name': item} for item in devices],
-            'device_id': device or '',
-            'points': [{'t': round(float(stamp), 1), 'w': round(float(watts), 1)} for stamp, watts in rows]}
+            'device_id': device or '', 'points': points,
+            'circuits': live_circuits(rows) if kind == 'emporia_vue' else []}
 
 
 def series(service_id, hours=24, points=POINTS, metrics=('power', 'rate')):

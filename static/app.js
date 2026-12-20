@@ -656,6 +656,9 @@ async function showSession() {
     cardCache.clear();
     emporia.series = [];
     emporia.live = [];
+    emporia.liveCircuits = [];
+    emporia.liveFilters.clear();
+    updateEmporiaLive = null;
     emporia.devices = [];
     emporia.device = '';
     emporia.drill = null;
@@ -848,59 +851,281 @@ function renderBanner() {
 // The Live preset replays recent power samples as a near-live watt graph; the other
 // presets bucket the same samples into kWh energy bars.
 const EMPORIA_LIVE_MINUTES = 30;
-const emporia = { kind: '', preset: 'live', drill: null, devices: [], device: '', series: [], live: [], error: '', busy: false };
+const emporia = {
+  kind: '', preset: 'live', drill: null, devices: [], device: '', series: [], live: [],
+  liveCircuits: [], liveFilters: new Map(), error: '', busy: false
+};
 
 const emporiaWatts = value => Math.abs(value) >= 1000 ? `${(value / 1000).toFixed(2)} kW` : `${Math.round(value)} W`;
 
-// A line chart of the raw power samples inside the live window, newest at the right.
-function emporiaLiveChart(points, minutes) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 960 300');
-  svg.setAttribute('class', 'emporia-svg');
-  svg.setAttribute('role', 'img');
-  const left = 58, right = 8, top = 16, bottom = 46;
-  const plotW = 960 - left - right, plotH = 300 - top - bottom;
-  const now = Date.now();
-  const start = now - minutes * 60_000;
-  const max = Math.max(...points.map(point => point.w), 1);
-  const yTitle = document.createElementNS(ns, 'text');
-  yTitle.setAttribute('x', 14); yTitle.setAttribute('y', top + plotH / 2);
-  yTitle.setAttribute('text-anchor', 'middle');
-  yTitle.setAttribute('transform', `rotate(-90 14 ${top + plotH / 2})`);
-  yTitle.setAttribute('class', 'emporia-axis');
-  yTitle.textContent = 'Watts';
-  svg.append(yTitle);
-  for (const fraction of [0, 0.5, 1]) {
-    const y = top + plotH - fraction * plotH;
-    const grid = document.createElementNS(ns, 'line');
-    grid.setAttribute('x1', left); grid.setAttribute('x2', 960 - right);
-    grid.setAttribute('y1', y); grid.setAttribute('y2', y);
-    grid.setAttribute('class', 'emporia-grid');
-    const label = document.createElementNS(ns, 'text');
-    label.setAttribute('x', left - 6); label.setAttribute('y', y + 4);
-    label.setAttribute('text-anchor', 'end');
-    label.setAttribute('class', 'emporia-axis');
-    label.textContent = Math.round(max * fraction);
-    svg.append(grid, label);
+// The whole-home series has its own color. Keep circuit colors tied to their
+// hardware IDs while the rolling window gains or loses samples.
+const EMPORIA_CIRCUIT_COLORS = ['#58ddbf', '#ffc66e', '#64baff', '#ff88b5', '#c7a2ff', '#b8df6e',
+  '#ff9c7a', '#5adce9', '#e6da72', '#d495db', '#63a4ed', '#f3b3df', '#55c27d', '#ffa0a3', '#b6c2d6', '#da9c58'];
+const EMPORIA_WATT_FORMAT = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const EMPORIA_SAMPLE_TIME = new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit', second: '2-digit'});
+
+function emporiaLiveSeries() {
+  const deviceKey = JSON.stringify([emporia.kind, emporia.device]);
+  if (!emporia.liveFilters.has(deviceKey)) {
+    emporia.liveFilters.set(deviceKey, {colors: new Map(), hidden: new Set()});
   }
-  const xAt = stamp => left + Math.min(1, Math.max(0, (stamp * 1000 - start) / (now - start))) * plotW;
-  const line = document.createElementNS(ns, 'polyline');
-  line.setAttribute('class', 'emporia-live-line');
-  line.setAttribute('points', points.map(point =>
-    `${xAt(point.t).toFixed(1)},${(top + plotH - (Math.min(max, point.w) / max) * plotH).toFixed(1)}`).join(' '));
-  svg.append(line);
-  for (const [text, fraction] of [[`-${minutes}m`, 0], [`-${Math.round(minutes / 2)}m`, 0.5], ['now', 1]]) {
-    const label = document.createElementNS(ns, 'text');
-    label.setAttribute('x', left + fraction * plotW);
-    label.setAttribute('y', top + plotH + 18);
-    label.setAttribute('text-anchor', fraction === 0 ? 'start' : fraction === 1 ? 'end' : 'middle');
-    label.setAttribute('class', 'emporia-axis');
-    label.textContent = text;
-    svg.append(label);
+  const filters = emporia.liveFilters.get(deviceKey);
+  const circuits = [...emporia.liveCircuits].sort((a, b) => byName.compare(a.id, b.id));
+  const series = circuits.map(circuit => {
+    if (!filters.colors.has(circuit.id)) {
+      const index = filters.colors.size;
+      filters.colors.set(circuit.id, EMPORIA_CIRCUIT_COLORS[index] || `hsl(${index * 137.508 % 360} 75% 69%)`);
+    }
+    return {...circuit, color: filters.colors.get(circuit.id)};
+  });
+  if (emporia.live.length) {
+    const name = emporia.kind === 'emporia_vue' ? 'Whole home' : 'Charging';
+    series.unshift({id: 'power', name, color: '#b1bbff', points: emporia.live});
   }
-  return svg;
+  return {series, hidden: filters.hidden};
 }
+
+function emporiaLiveSvg(tag, attributes) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  return node;
+}
+
+function emporiaLiveScale(series) {
+  let low = 0, high = 1;
+  for (const readings of series) {
+    for (const point of readings.points) {
+      low = Math.min(low, point.w);
+      high = Math.max(high, point.w);
+    }
+  }
+  const rawStep = (high - low) / 4;
+  const power = 10 ** Math.floor(Math.log10(rawStep));
+  const step = [1, 2, 2.5, 5, 10].map(value => value * power).find(value => value >= rawStep);
+  return [Math.floor(low / step) * step, Math.ceil(high / step) * step, step];
+}
+
+function emporiaLiveView(chart) {
+  const panel = element('div', undefined, 'emporia-live');
+  const heading = element('div', undefined, 'emporia-live-heading');
+  const count = element('span', undefined, 'field-help');
+  heading.append(element('h2', 'Power draw'), count);
+
+  const filters = element('div', undefined, 'emporia-live-filters');
+  const legend = element('div', undefined, 'emporia-live-legend');
+  legend.setAttribute('role', 'group');
+  legend.setAttribute('aria-label', 'Visible power readings');
+  const actions = element('div', undefined, 'emporia-live-actions');
+  const showAll = button('All circuits', () => setCircuits(true));
+  const clear = button('Clear circuits', () => setCircuits(false));
+  actions.append(showAll, clear);
+  filters.append(legend, actions);
+
+  const status = element('p', undefined, 'emporia-live-empty field-help');
+  const graph = element('div', undefined, 'emporia-live-graph');
+  const unit = element('div', 'Watts', 'emporia-live-unit');
+  const plot = element('div', undefined, 'emporia-live-plot');
+  plot.tabIndex = 0;
+  plot.setAttribute('role', 'group');
+  plot.setAttribute('aria-label', 'Live power readings. Use the arrow keys to inspect samples.');
+  const svg = emporiaLiveSvg('svg', {viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true'});
+  const yTicks = element('div', undefined, 'emporia-live-y-ticks');
+  const xTicks = element('div', undefined, 'emporia-live-x-ticks');
+  xTicks.setAttribute('aria-hidden', 'true');
+  yTicks.setAttribute('aria-hidden', 'true');
+  for (let minutes = 30; minutes >= 0; minutes -= 5) {
+    xTicks.append(element('span', minutes ? `−${minutes}m` : 'Now'));
+  }
+
+  const cursor = element('div', undefined, 'emporia-live-cursor');
+  cursor.hidden = true;
+  cursor.setAttribute('aria-hidden', 'true');
+  const tooltip = element('div', undefined, 'emporia-live-tooltip');
+  tooltip.hidden = true;
+  plot.append(svg, yTicks, cursor, tooltip);
+  graph.append(unit, plot, xTicks);
+  panel.append(heading, filters, status, graph);
+  chart.replaceChildren(panel);
+
+  let series = [], circuits = [], visible = [], stamps = [], hidden = new Set();
+  let xAt, yAt, lastLegend, activeStamp, pointerX;
+  let keyboard = false;
+
+  function setCircuits(show) {
+    for (const {id} of circuits) {
+      if (show) hidden.delete(id);
+      else hidden.add(id);
+    }
+    draw();
+  }
+
+  function showSample(stamp) {
+    activeStamp = stamp;
+    cursor.hidden = tooltip.hidden = stamp === undefined;
+    if (stamp === undefined) return;
+
+    const x = xAt(stamp);
+    cursor.style.left = `${x}%`;
+    cursor.replaceChildren();
+    const time = new Date(stamp * 1000);
+    const title = element('time', EMPORIA_SAMPLE_TIME.format(time));
+    title.dateTime = time.toISOString();
+    const readings = element('div', undefined, 'emporia-live-readings');
+    for (const {name, color, readingsAt} of visible) {
+      const watts = readingsAt.get(stamp);
+      const row = element('div', undefined, 'emporia-live-reading');
+      const swatch = element('span', undefined, 'emporia-live-swatch');
+      swatch.style.setProperty('--circuit-color', color);
+      row.append(swatch, element('span', name),
+        element('strong', watts === undefined ? 'No reading' : `${EMPORIA_WATT_FORMAT.format(watts)} W`));
+      readings.append(row);
+      if (watts === undefined) continue;
+      const marker = element('span', undefined, 'emporia-live-marker');
+      marker.style.backgroundColor = color;
+      marker.style.top = `${yAt(watts)}%`;
+      cursor.append(marker);
+    }
+    tooltip.replaceChildren(title, readings);
+    const distance = x * plot.clientWidth / 100;
+    const maxLeft = plot.clientWidth - tooltip.offsetWidth - 4;
+    const left = distance + 12 <= maxLeft ? distance + 12 : distance - tooltip.offsetWidth - 12;
+    tooltip.style.left = `${Math.max(4, Math.min(maxLeft, left))}px`;
+  }
+
+  function closestStamp(fraction) {
+    return stamps.reduce((nearest, stamp) =>
+      Math.abs(xAt(stamp) - fraction) < Math.abs(xAt(nearest) - fraction) ? stamp : nearest, stamps[0]);
+  }
+
+  function pointAt(event) {
+    keyboard = false;
+    tooltip.removeAttribute('aria-live');
+    const bounds = plot.getBoundingClientRect();
+    pointerX = Math.max(0, Math.min(100, (event.clientX - bounds.left) / bounds.width * 100));
+    const stamp = closestStamp(pointerX);
+    if (stamp !== activeStamp || tooltip.hidden) showSample(stamp);
+  }
+
+  plot.onpointerdown = plot.onpointermove = pointAt;
+  plot.onpointerleave = event => {
+    if (event.pointerType === 'touch') return;
+    pointerX = undefined;
+    if (!keyboard) showSample(undefined);
+  };
+  plot.onfocus = () => {
+    keyboard = true;
+    tooltip.setAttribute('aria-live', 'polite');
+    showSample(activeStamp ?? stamps.at(-1));
+  };
+  plot.onblur = () => {
+    keyboard = false;
+    tooltip.removeAttribute('aria-live');
+    if (pointerX === undefined) showSample(undefined);
+  };
+  plot.onkeydown = event => {
+    if (event.key === 'Escape') {
+      showSample(undefined);
+      return;
+    }
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    keyboard = true;
+    tooltip.setAttribute('aria-live', 'polite');
+    const index = stamps.indexOf(activeStamp);
+    if (event.key === 'Home') showSample(stamps[0]);
+    else if (event.key === 'End' || index < 0) showSample(stamps.at(-1));
+    else showSample(stamps[Math.max(0, Math.min(stamps.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))]);
+  };
+
+  function draw() {
+    const legendKey = JSON.stringify(series.map(({id, name, color}) => [id, name, color]));
+    if (lastLegend !== legendKey) {
+      lastLegend = legendKey;
+      legend.replaceChildren(...series.map(({id, name, color}) => {
+        const toggle = button(name, () => {
+          if (hidden.has(id)) hidden.delete(id);
+          else hidden.add(id);
+          draw();
+        });
+        const check = element('span', '✓', 'emporia-live-check');
+        check.setAttribute('aria-hidden', 'true');
+        toggle.prepend(check);
+        toggle.style.setProperty('--circuit-color', color);
+        return toggle;
+      }));
+    }
+    series.forEach(({id}, index) => legend.children[index].setAttribute('aria-pressed', !hidden.has(id)));
+    const shown = circuits.filter(({id}) => !hidden.has(id)).length;
+    count.textContent = `${shown} of ${circuits.length} circuits shown`;
+    count.hidden = filters.hidden = circuits.length === 0;
+    showAll.disabled = shown === circuits.length;
+    clear.disabled = shown === 0;
+
+    visible = series.filter(({id}) => !hidden.has(id)).map(item =>
+      ({...item, readingsAt: new Map(item.points.map(({t, w}) => [t, w]))}));
+    graph.hidden = visible.length === 0;
+    status.hidden = !graph.hidden;
+    status.textContent = 'Select a circuit or Whole home to show power readings.';
+    if (graph.hidden) {
+      svg.replaceChildren();
+      showSample(undefined);
+      return;
+    }
+
+    stamps = [...new Set(series.flatMap(item => item.points.map(point => point.t)))].sort((a, b) => a - b);
+    const intervals = stamps.slice(1).map((stamp, index) => stamp - stamps[index]).sort((a, b) => a - b);
+    const gap = intervals.length < 2 ? Infinity : 2.5 * intervals[Math.floor((intervals.length - 1) / 2)];
+    const now = Date.now() / 1000;
+    const start = now - EMPORIA_LIVE_MINUTES * 60;
+    const [min, max, step] = emporiaLiveScale(visible);
+    xAt = stamp => Math.max(0, Math.min(100, (stamp - start) / (now - start) * 100));
+    yAt = watts => (max - watts) / (max - min) * 100;
+
+    svg.replaceChildren();
+    yTicks.replaceChildren();
+    for (let i = 0; i <= Math.round((max - min) / step); i++) {
+      const watts = min + step * i;
+      const y = yAt(watts);
+      const tick = element('span', EMPORIA_WATT_FORMAT.format(watts));
+      tick.style.top = `${y}%`;
+      yTicks.append(tick);
+      svg.append(emporiaLiveSvg('line', {x1: 0, x2: 100, y1: y, y2: y, class: 'emporia-grid'}));
+    }
+    for (const x of [0, 100 / 6, 200 / 6, 50, 400 / 6, 500 / 6, 100]) {
+      svg.append(emporiaLiveSvg('line', {x1: x, x2: x, y1: 0, y2: 100, class: 'emporia-live-grid'}));
+    }
+    for (const {color, readingsAt} of visible) {
+      let path = '';
+      let previous = null;
+      for (const stamp of stamps) {
+        const watts = readingsAt.get(stamp);
+        if (watts === undefined) {
+          previous = null;
+          continue;
+        }
+        const xy = `${xAt(stamp).toFixed(3)} ${yAt(watts).toFixed(3)}`;
+        path += previous === null || stamp - previous > gap ? `M${xy}h0` : `L${xy}`;
+        previous = stamp;
+      }
+      svg.append(emporiaLiveSvg('path', {d: path, stroke: color, class: 'emporia-live-line'}));
+    }
+
+    if (pointerX !== undefined) showSample(closestStamp(pointerX));
+    else if (keyboard && activeStamp !== undefined) {
+      showSample(stamps.includes(activeStamp) ? activeStamp : stamps[0]);
+    } else showSample(undefined);
+  }
+
+  return (readings, toggledOff) => {
+    series = readings;
+    circuits = series.filter(({id}) => id !== 'power');
+    hidden = toggledOff;
+    draw();
+  };
+}
+
+let updateEmporiaLive;
 
 function emporiaRanges() {
   const now = new Date();
@@ -965,12 +1190,14 @@ async function loadEmporia() {
     emporia.devices = data.devices || [];
     emporia.device = data.device_id || '';
     emporia.live = liveView ? (data.points || []) : [];
+    emporia.liveCircuits = liveView ? (data.circuits || []) : [];
     emporia.series = liveView ? [] : (data.series || []);
   } catch (error) {
     if (request !== emporiaRequest) return;
     emporia.error = error.message;
     emporia.series = [];
     emporia.live = [];
+    emporia.liveCircuits = [];
   } finally {
     if (request === emporiaRequest) emporia.busy = false;
   }
@@ -1153,23 +1380,29 @@ function renderEmporia() {
   const circuits = $('#emporia-circuits');
   circuits.replaceChildren();
   if (emporia.error) {
+    updateEmporiaLive = null;
     summary.textContent = emporia.error;
     chart.replaceChildren();
     return;
   }
   if (emporia.preset === 'live' && !emporia.drill) {
     const empty = emporia.busy ? 'Loading…' : `No power samples in the last ${EMPORIA_LIVE_MINUTES} minutes.`;
-    if (emporia.live.length > 1) {
+    if (emporia.live.length) {
       const last = emporia.live[emporia.live.length - 1].w;
       const average = emporia.live.reduce((sum, point) => sum + point.w, 0) / emporia.live.length;
       summary.textContent = `${emporiaWatts(last)} now · ${emporiaWatts(average)} average · last ${EMPORIA_LIVE_MINUTES}m`;
-      chart.replaceChildren(emporiaLiveChart(emporia.live, EMPORIA_LIVE_MINUTES));
+    }
+    if (emporia.live.length || emporia.liveCircuits.length) {
+      updateEmporiaLive ??= emporiaLiveView(chart);
+      const {series, hidden} = emporiaLiveSeries();
+      updateEmporiaLive(series, hidden);
     } else {
-      summary.textContent = '';
+      updateEmporiaLive = null;
       chart.replaceChildren(element('p', empty, 'field-help'));
     }
     return;
   }
+  updateEmporiaLive = null;
   const buckets = emporiaBuckets();
   const totals = emporiaCircuitTotals();
   const total = totals.reduce((sum, [, kwh]) => sum + kwh, 0);

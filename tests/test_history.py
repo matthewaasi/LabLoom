@@ -140,7 +140,7 @@ class HistoryTests(unittest.TestCase):
     def test_live_view_returns_recent_power_points(self):
         recorder = Recorder()
         recorder.device_rows = [('V1',)]
-        recorder.rows = [(1000.0, 1200.0), (1020.0, 1500.5)]
+        recorder.rows = [(1000.0, {'power': 1200.0}), (1020.0, {'power': 1500.5})]
         with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
             data = history.emporia_live('emporia_vue', 30)
         self.assertEqual(data['minutes'], 30)
@@ -154,6 +154,30 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(windows[0]['minutes'], 1)
         with self.assertRaises(history.HistoryError):
             history.emporia_live('not_a_kind', 30)
+
+    def test_live_view_keeps_circuits_separate_and_preserves_missing_readings(self):
+        recorder = Recorder()
+        recorder.device_rows = [('V1',), ('V2',)]
+        recorder.rows = [
+            (1000.0, {'device': 'V2', 'power': 100, 'circuit:Kitchen': 50, 'circuit:Office': 25}),
+            (1020.0, {'device': 'V2', 'circuit:Kitchen': 90, 'branch:1': 0, 'branch:2': 20, 'branch:3': 30,
+                      'labels': {'branch:1': 'Kitchen', 'branch:2': 'Office', 'branch:3': 'Office'}}),
+            (1040.0, {'device': 'V2', 'power': 95, 'branch:3': -10}),
+        ]
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
+            data = history.emporia_live('emporia_vue', device='V2')
+            charging = history.emporia_live('emporia_evse', device='V2')
+        self.assertEqual(data['points'], [{'t': 1000, 'w': 100}, {'t': 1040, 'w': 95}])
+        self.assertEqual({item['id']: item['name'] for item in data['circuits']},
+                         {'branch:1': 'Kitchen', 'branch:2': 'Office (2)', 'branch:3': 'Office (3)',
+                          'circuit:Office': 'Office (circuit:Office)'})
+        points = {item['id']: item['points'] for item in data['circuits']}
+        self.assertEqual(points['branch:1'], [{'t': 1000, 'w': 50}, {'t': 1020, 'w': 0}])
+        self.assertEqual(points['branch:3'], [{'t': 1020, 'w': 30}, {'t': 1040, 'w': -10}])
+        sql, params = recorder.calls[-1]
+        self.assertIn("(s.values ->> 'device') = :device", sql)
+        self.assertEqual(params['device'], 'V2')
+        self.assertEqual(charging['circuits'], [])
 
     def test_series_accepts_fractional_hours(self):
         recorder = Recorder()

@@ -28,7 +28,7 @@ function dashboard() {
     state.services = [{id: 'vue', kind: 'emporia_vue', snapshot: {status: 'online', metrics: {Power: '100 W'}}},
                       {id: 'plex', kind: 'plex', snapshot: {status: 'online'}}];
     state.metrics = {emporia_vue: [{id: 'power', label: 'Power'}]};
-    ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, showSession,
+    ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, emporiaLiveSeries, showSession,
       unraidBuffers, $, setApi(fn) { api = fn; }})
   `, context);
 }
@@ -70,6 +70,27 @@ test('the live preset replays near-live power samples', async () => {
   // The cleared array is created inside the app's vm context; deepStrictEqual
   // rejects it as a different realm's Array even when empty, so check length.
   assert.equal(app.emporia.live.length, 0);
+});
+
+test('live circuit colors and filters survive refreshed samples and stay scoped to the monitor', async () => {
+  const app = dashboard();
+  const circuit = (id, w) => ({id, name: id, points: [{t: 1, w}]});
+  app.setApi(async () => ({device_id: 'V1', circuits: [circuit('branch:2', 40), circuit('branch:3', 20)]}));
+  await app.loadEmporia();
+  const before = app.emporiaLiveSeries();
+  before.hidden.add('branch:2');
+  const color = before.series[0].color;
+  app.setApi(async () => ({device_id: 'V1', circuits: [circuit('branch:1', 5), circuit('branch:2', 70)]}));
+  await app.loadEmporia();
+  const after = app.emporiaLiveSeries();
+  assert.equal(after.series[1].color, color);
+  assert.notEqual(after.series[0].color, color);
+  assert.equal(after.series[1].points[0].w, 70);
+  assert.equal(after.hidden.has('branch:2'), true);
+
+  app.setApi(async () => ({device_id: 'V2', circuits: [circuit('branch:2', 25)]}));
+  await app.loadEmporia();
+  assert.equal(app.emporiaLiveSeries().hidden.has('branch:2'), false);
 });
 
 test('drills use local exclusive calendar boundaries', () => {
