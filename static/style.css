@@ -114,7 +114,7 @@ body.banner-visible main, body.banner-visible .footer { padding-bottom: calc(var
 .emporia-live-heading h2 { font-size: 1.1rem; }
 .emporia-live-filters { margin-top: .75rem; padding-bottom: .9rem; border-bottom: 1px solid var(--line); }
 .emporia-live-legend, .emporia-live-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
-.emporia-live-legend button { display: inline-flex; gap: .45rem; align-items: center; overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+.emporia-live-legend button { display: inline-flex; gap: .45rem; align-items: center; overflow-wrap: break-word; max-width: 100%; text-align: left; }
 .emporia-live-legend button[aria-pressed=false] { background: var(--panel); color: var(--muted); }
 .emporia-live-check { display: inline-grid; place-items: center; flex: 0 0 1rem; height: 1rem; border: 1px solid var(--circuit-color); border-radius: 3px; background: var(--circuit-color); color: #171a25; font-size: .75rem; font-weight: 800; }
 [aria-pressed=false] .emporia-live-check { background: transparent; color: transparent; }
