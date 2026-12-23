@@ -19,7 +19,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Integration | Connection | Card |
 | --- | --- | --- |
 | Radarr, Sonarr, Lidarr | API key | Queue, import warnings, health, missing media, calendar and free space |
-| slskd | Read-only API key | Connection, active or queued transfers, transfer rates and share stats |
+| slskd | Read-only API key | Connection, active or queued transfers, transfer rates, share stats and Unread messages |
 | qBittorrent | WebUI credentials | Transfer rates, states, session totals, disk space and optional category filter |
 | SABnzbd | API Key from Config → General | Queue status, throughput, remaining size, disk space, post-processing and history |
 | Deluge | WebUI password | Daemon connection, rates, torrent states, peers and disk space |
@@ -69,7 +69,7 @@ The charts integrate the watts LabLoom records at each poll into kWh per bucket,
 3. In **Docker → LabLoom → Edit**, add a **Path** with host path `/run/labloom-host`, container path `/host-stats`, and **Read Only** mode. Apply the change.
 4. In LabLoom, add **Unraid Host** and use **Test connection**. The card uses the local mount and requires no address or credential.
 
-CPU usage is based on host CPU counter deltas. RAM used is total less available RAM. The Intel collector reports Video and Render/3D utilization, with optional Copy and Video Enhance where the driver provides them. If multiple engines in a class are reported individually, the card shows the busiest one. The collector writes samples about every two seconds and LabLoom expires samples after ten seconds. CPU and RAM remain available without GPU telemetry. If Intel GPU selection needs to be explicit, set `LABLOOM_INTEL_DEVICE=drm:/dev/dri/card0`, substituting the device shown by `intel_gpu_top -L`.
+CPU usage is based on host CPU counter deltas. RAM used is total less available RAM. The Intel collector reports Video and Render/3D utilization, with optional Copy and Video Enhance where the driver provides them. If multiple engines in a class are reported individually, the card shows the busiest one. The collector writes samples about every two seconds and LabLoom expires samples after ten seconds. CPU and RAM remain available without GPU telemetry. If Intel GPU selection needs to be explicit, set `LABLOOM_INTEL_DEVICE=drm:/dev/dri/card0`, substituting the device shown by `intel_gpu_top -L`. The `LABLOOM_HOST_STATS` environment variable sets the directory LabLoom reads the collector's `system` and `gpu` files from (default `/host-stats`); a file is used only when its modification time is at most ten seconds old.
 
 When the Unraid Host integration reports fresh samples, LabLoom pins a banner to the bottom of the screen with live graphs of the last 60 seconds. Every plottable host metric can be shown: choose from **CPU usage, RAM used, RAM available, Intel iGPU Video, Intel iGPU Render/3D, Intel iGPU Copy, and Intel iGPU Video Enhance** under **Settings → Unraid banner** (the Copy and Video Enhance graphs appear only while the collector reports those engines). Each graph's value axis states its unit: the percent graphs plot on a fixed 0–100 scale, and the GiB graphs scale against the host's total memory. The banner keeps its own rolling 60-second window in the browser, so it works with or without the Postgres history.
 
@@ -110,6 +110,6 @@ Library counts from Plex and the Arr integrations and qBittorrent free space ref
 
 For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving.
 
-Every downloader labels its active transfer count **Active downloads**, and cards in the Downloads section turn green while that count is above zero.
+Every downloader labels its active transfer count **Active downloads**, and cards in the Downloads section turn green while that count is above zero. A slskd card also shows **Unread messages** and turns cyan while any private message is unacknowledged.
 
 Service logos are bundled and served locally. Originals from [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Lidarr](https://github.com/Lidarr/Lidarr), [Deluge](https://github.com/deluge-torrent/deluge), [Jellyfin](https://github.com/jellyfin/jellyfin-ux), [Audiobookshelf](https://github.com/advplyr/audiobookshelf), [Immich](https://github.com/immich-app/immich), and [SABnzbd](https://github.com/sabnzbd/sabnzbd/blob/develop/icons/logo-arrow.svg) are distributed alongside project logos from [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) for slskd, qBittorrent, Plex, Seerr, UniFi, and APC. Brand marks belong to their respective owners.

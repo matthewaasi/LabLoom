@@ -14,12 +14,13 @@ from hashlib import pbkdf2_hmac, sha256
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event, Lock, Thread
-from urllib.parse import parse_qs, urlsplit
+from threading import BoundedSemaphore, Event, Lock, Thread
+from urllib.parse import parse_qs, quote, urlsplit
 from datetime import datetime, timezone
 from queue import Empty, Full, Queue
 import gzip
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -27,13 +28,14 @@ import secrets
 import signal
 import ssl
 import sys
+import tempfile
 import time
 
 import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '2.6.6'
+VERSION = '2.6.7'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -54,7 +56,14 @@ POLL_MIN, POLL_MAX = 2, 3600
 CLIENT_IDLE_AFTER = 30  # grace window: polls every two seconds keep an open dashboard "active"
 BANNER_METRICS = ('cpu', 'ram', 'ram_available', 'video', 'render', 'copy', 'enhance')
 MAX_POST = 32768
+MAX_SERVICES = 200  # cap on saved integrations, enforced on the save path
+MAX_HANDLERS = 32  # cap on concurrently running HTTP handlers
 COMPRESS_MIN = 512  # below this, gzipping costs more than it saves
+# Cloud-metadata / link-local literal IPs blocked for non-local integrations.
+# Hostnames that resolve to these addresses cannot be checked here (resolution
+# happens at connect time in the adapters); this only blocks literal IPs.
+_BLOCKED_NETWORKS = (ipaddress.ip_network('169.254.0.0/16'),)
+_BLOCKED_ADDRESSES = {ipaddress.ip_address('fd00:ec2::254')}
 
 
 CSP = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
@@ -95,6 +104,30 @@ CONFIG_BODY = json.dumps(CONFIG).encode()
 CONFIG_ASSET = Asset(CONFIG_BODY, 'application/json', cache='private, max-age=0, must-revalidate')
 
 
+def validate_loaded_state(value):
+    """Require a persisted state file to be a dict with well-typed known keys."""
+    if not isinstance(value, dict):
+        raise ValueError('state file must contain a JSON object')
+    if 'services' in value and not isinstance(value['services'], list):
+        raise ValueError('state file services must be a list')
+    if 'poll_intervals' in value and not isinstance(value['poll_intervals'], dict):
+        raise ValueError('state file poll_intervals must be an object')
+    if 'password' in value and value['password'] is not None and not isinstance(value['password'], dict):
+        raise ValueError('state file password must be an object or null')
+    if 'passwordless' in value:
+        value = value | {'passwordless': bool(value['passwordless'])}
+    return value
+
+
+def secure_cookie():
+    """Secure by default unless bound to loopback, unless explicitly overridden."""
+    override = os.getenv('LABLOOM_SECURE_COOKIE')
+    if override is not None:
+        return override == '1'
+    bind = os.getenv('LABLOOM_BIND', '0.0.0.0')
+    return bind not in ('127.0.0.1', 'localhost', '::1') and not bind.startswith('127.')
+
+
 def clean_poll_intervals(intervals):
     if not isinstance(intervals, dict):
         raise ValueError('Provide a polling interval for each integration type you want to change.')
@@ -110,10 +143,37 @@ def clean_poll_intervals(intervals):
 
 
 def save(value):
-    temporary = DATA / 'dashboard.tmp'
-    temporary.write_text(json.dumps(STATE | value, indent=2))
-    temporary.chmod(0o600)
-    temporary.replace(DATA / 'dashboard.json')
+    # Crash-safe: write to a unique temp file in DATA, fsync it, then atomically
+    # replace the state file and fsync the directory so the rename survives a crash.
+    fd, temp_name = tempfile.mkstemp(dir=DATA, prefix='.dashboard-', suffix='.tmp')
+    try:
+        if hasattr(os, 'fchmod'):  # restrict before any bytes are written
+            os.fchmod(fd, 0o600)
+        else:  # Windows has no fchmod; mkstemp is already private, tighten by path
+            os.chmod(temp_name, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(json.dumps(STATE | value, indent=2))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, DATA / 'dashboard.json')
+    except BaseException:
+        try:
+            os.close(fd)  # no-op if fdopen already closed it
+        except OSError:
+            pass
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+    try:  # best effort: some filesystems do not allow fsync on a directory
+        dir_fd = os.open(DATA, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
     STATE.update(value)
 
 
@@ -133,8 +193,25 @@ def clean(data, old=None):
         url = ''
     elif parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('Enter a base URL using ' + ' or '.join(schemes) + ' without embedded credentials.')
-    elif parsed.port is not None and parsed.port < 1:
-        raise ValueError('Enter a valid port.')
+    else:
+        try:
+            port = parsed.port
+        except ValueError:
+            raise ValueError('Enter a valid port.') from None
+        if port is not None and port < 1:
+            raise ValueError('Enter a valid port.')
+        # SSRF guard for non-local kinds only (unraid/apcups/emporia are local by
+        # design): block literal cloud-metadata / link-local IPs. RFC1918 and
+        # loopback stay allowed for LAN services. Hostnames resolving to these
+        # addresses cannot be checked here; resolution happens at connect time.
+        if kind != 'apcups':
+            try:
+                address = ipaddress.ip_address(parsed.hostname)
+            except ValueError:
+                address = None
+            if address is not None and (address in _BLOCKED_ADDRESSES
+                                        or any(address in network for network in _BLOCKED_NETWORKS)):
+                raise ValueError('Enter a base URL that is not a cloud metadata or link-local address.')
     record = {
         'id': old['id'] if old else secrets.token_hex(12),
         'kind': kind,
@@ -203,7 +280,11 @@ def clean_history_days(value):
 def safe_message(record, message):
     for field in SECRET_FIELDS:
         secret = record.get(field)
-        if secret and (secret in message or repr(secret)[1:-1] in message):
+        if not secret:
+            continue
+        # Secrets can leak URL-quoted, JSON-escaped, or repr-escaped in errors.
+        variants = {secret, repr(secret)[1:-1], quote(secret), json.dumps(secret)[1:-1]}
+        if any(variant and variant in message for variant in variants):
             return 'The service request failed. Check credentials and connection settings.'
     return message
 
@@ -293,9 +374,16 @@ def mark_client():
 def schedule():
     with LOCK:
         now = time.time()
-        intervals = STATE.get('poll_intervals', {})
+        intervals = STATE.get('poll_intervals')
+        if not isinstance(intervals, dict):
+            intervals = {}
+        services = STATE.get('services')
+        if not isinstance(services, list):
+            services = []
         client_open = now - CLIENT_SEEN < CLIENT_IDLE_AFTER
-        for record in STATE['services']:
+        for record in services:
+            if not isinstance(record, dict) or not record.get('id'):
+                continue
             if record['kind'] == 'link':  # retired integration; stop polling leftovers from old state files
                 continue
             if not client_open and record['kind'] not in EMPORIA:
@@ -343,22 +431,43 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'  # keep-alive: the two-second poller reuses one connection
     timeout = 75  # idle keep-alive connections release their thread; clients reconnect silently
     disable_nagle_algorithm = True  # TCP_NODELAY keeps small poll responses off the delayed-ack path
-    server_version = 'LabLoom/' + VERSION
+    server_version = 'LabLoom'  # no version in the Server header
     sys_version = ''
+
+    def version_string(self):
+        return 'LabLoom'
 
     def log_message(self, *_):
         pass
 
     def accepts_gzip(self):
-        """True when the client lists gzip without explicitly rejecting it (gzip;q=0)."""
+        """True when the client lists gzip without explicitly rejecting it (q=0)."""
         for part in self.headers.get('Accept-Encoding', '').split(','):
             tokens = part.split(';')
             if tokens[0].strip().lower() != 'gzip':
                 continue
-            if any(parameter.strip().replace(' ', '') == 'q=0' for parameter in tokens[1:]):
-                return False
+            for parameter in tokens[1:]:
+                if '=' not in parameter:
+                    continue
+                name, value = parameter.split('=', 1)
+                if name.strip().lower() == 'q':
+                    try:
+                        if float(value.strip()) == 0:
+                            return False
+                    except ValueError:
+                        pass
             return True
         return False
+
+    def _fallback_respond(self, status, payload):
+        """Respond to a handler fault once, without double-responding."""
+        if getattr(self, '_response_sent', False):
+            self.close_connection = True
+            return
+        try:
+            self.respond(status, payload)
+        except Exception:
+            self.close_connection = True
 
     def respond(self, status, payload, content_type='application/json', headers=None):
         if content_type == 'application/json':
@@ -369,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(encoded) >= len(payload):
                 encoded = None
         body = encoded if encoded is not None else payload
+        self._response_sent = True
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
@@ -377,6 +487,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Permissions-Policy', 'none')
         self.send_header('Content-Security-Policy', CSP)
         for name, value in (headers or {}).items():
             self.send_header(name, value)
@@ -384,14 +496,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != 'HEAD':
             self.wfile.write(body)
 
+    @staticmethod
+    def _etag_matches(header, etag):
+        """Accept '*', comma-separated lists, and weak (W/) validators."""
+        for candidate in header.split(','):
+            candidate = candidate.strip()
+            if candidate == '*':
+                return True
+            if candidate.startswith('W/'):
+                candidate = candidate[2:].strip()
+            if candidate == etag:
+                return True
+        return False
+
     def respond_asset(self, asset):
         """Serve an in-memory static asset with ETag revalidation and gzip."""
-        not_modified = self.headers.get('If-None-Match', '') == asset.etag
+        not_modified = self._etag_matches(self.headers.get('If-None-Match', ''), asset.etag)
+        self._response_sent = True
         self.send_response(304 if not_modified else 200)
         self.send_header('Content-Type', asset.media)
         self.send_header('ETag', asset.etag)
         self.send_header('Cache-Control', asset.cache)
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Permissions-Policy', 'none')
         self.send_header('Content-Security-Policy', CSP)
         if not_modified:
             self.end_headers()  # 304 responses carry no body and no Content-Length
@@ -411,12 +539,13 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        self._response_sent = False
         try:
             return self.get()
         except Exception:
             # A handler fault must still produce a response; without one the client
             # only sees a dropped connection and cannot tell a server bug from a network issue.
-            return self.respond(500, {'error': 'The server could not complete the request.'})
+            return self._fallback_respond(500, {'error': 'The server could not complete the request.'})
 
     def get(self):
         path = urlsplit(self.path).path
@@ -471,8 +600,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 keys = sorted(set(selected(known)) & {'power', 'rate'}) if known['kind'] in EMPORIA else []
                 samples = history.series(service_id, hours, metrics=keys) if keys and history.enabled() else {}
-            except Exception as error:
-                return self.respond(200, {'enabled': True, 'series': {}, 'error': str(error)})
+            except Exception as error:  # do not leak raw exception text to clients
+                print(f'LabLoom history query failed: {type(error).__name__}', file=sys.stderr, flush=True)
+                return self.respond(200, {'enabled': True, 'series': {}, 'error': 'History is temporarily unavailable.'})
             return self.respond(200, {'enabled': history.enabled(), 'series': samples})
         if path == '/api/emporia/history':
             params = parse_qs(urlsplit(self.path).query)
@@ -516,13 +646,22 @@ class Handler(BaseHTTPRequestHandler):
         return cookie['labloom'].value if 'labloom' in cookie else ''
 
     def do_POST(self):
+        self._response_sent = False
+        # Framing we cannot trust must close the connection: an unread or
+        # chunked body would otherwise desynchronize keep-alive parsing.
+        if self.headers.get('Transfer-Encoding'):
+            self.close_connection = True
+            return self.respond(400, {'error': 'Invalid request length.'})
         try:
             length = int(self.headers.get('Content-Length', '0'))
         except ValueError:
-            length = -1
-        if not 0 < length <= MAX_POST:
-            if length:
-                # An unread request body would desynchronize a keep-alive connection.
+            self.close_connection = True
+            return self.respond(400, {'error': 'Invalid request length.'})
+        if length < 0:
+            self.close_connection = True
+            return self.respond(400, {'error': 'Invalid request length.'})
+        if length == 0 or length > MAX_POST:
+            if length > MAX_POST:  # oversized: do not drain, just close after the 400
                 self.close_connection = True
             return self.respond(400, {'error': 'Invalid request length.'})
         body = self.rfile.read(length)
@@ -534,9 +673,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Expected an object.')
             self.post(urlsplit(self.path).path, data)
         except (ValueError, TypeError, KeyError) as error:
-            self.respond(400, {'error': str(error)})
+            self._fallback_respond(400, {'error': str(error)})
         except Exception:
-            self.respond(500, {'error': 'The server could not complete the request.'})
+            self._fallback_respond(500, {'error': 'The server could not complete the request.'})
 
     def post(self, path, data):
         if path in ('/api/setup', '/api/login'):
@@ -602,6 +741,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path in ('/api/save', '/api/test'):
                 record = clean(data, old)
                 if path == '/api/save':
+                    if not old and len(services) >= MAX_SERVICES:
+                        return self.respond(400, {'error': f'At most {MAX_SERVICES} integrations can be configured.'})
+                    if record.get('allow_self_signed'):
+                        print(f"Warning: allow_self_signed enabled for '{record.get('name', record.get('kind', ''))}'", file=sys.stderr, flush=True)
                     save({'services': [record if item == old else item for item in services] if old else services + [record]})
                     CACHE.pop(record['id'], None)
                     POLL_STATE.pop(record['id'], None)
@@ -647,7 +790,7 @@ class Handler(BaseHTTPRequestHandler):
                     del SESSIONS[token]
             token = secrets.token_urlsafe(32)
             SESSIONS[token] = now + 86400
-        secure = '; Secure' if os.getenv('LABLOOM_SECURE_COOKIE') == '1' else ''
+        secure = '; Secure' if secure_cookie() else ''
         self.respond(200, {'ok': True}, headers={'Set-Cookie': f'labloom={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400{secure}'})
 
     @staticmethod
@@ -662,6 +805,18 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64  # room for bursts of concurrent pollers instead of a 5-deep backlog
+    _handler_slots = BoundedSemaphore(MAX_HANDLERS)
+
+    def process_request_thread(self, request, client_address):
+        # Cap concurrent handlers; excess connections are closed promptly
+        # instead of spawning unbounded handler threads.
+        if not self._handler_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._handler_slots.release()
 
     def handle_error(self, request, client_address):
         # Idle keep-alive timeouts and clients hanging up are normal traffic, not bugs.
@@ -670,18 +825,34 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def ticker(stop):
+    """Background scheduler; a schedule() failure must never kill the thread."""
+    while not stop.wait(1.0):
+        try:
+            schedule()
+        except Exception as error:
+            print(f'LabLoom scheduler tick failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     DATA.mkdir(parents=True, exist_ok=True)
     if (DATA / 'dashboard.json').exists():
         try:
-            STATE.update(json.loads((DATA / 'dashboard.json').read_text()))
+            STATE.update(validate_loaded_state(json.loads((DATA / 'dashboard.json').read_text())))
         except (ValueError, OSError) as error:
             # Refuse to start on a corrupt state file: continuing would silently reset
             # the dashboard and the next save would overwrite the real configuration.
             print(f'LabLoom could not read {DATA / "dashboard.json"}: {error}', flush=True)
             sys.exit(1)
-    port = int(os.getenv('PORT', '8080'))
+    try:
+        port = int(os.getenv('PORT', '8080'))
+    except ValueError:
+        print('LabLoom PORT must be an integer between 1 and 65535.', flush=True)
+        sys.exit(1)
+    if not 1 <= port <= 65535:
+        print('LabLoom PORT must be between 1 and 65535.', flush=True)
+        sys.exit(1)
     print(f'LabLoom listening on port {port}', flush=True)
     server = Server((os.getenv('LABLOOM_BIND', '0.0.0.0'), port), Handler)
 
@@ -699,14 +870,9 @@ if __name__ == '__main__':
     # schedule() is LOCK-guarded and throttled per integration, so a concurrent
     # /api/dashboard call is harmless.
     stop_ticker = Event()
-
-    def ticker():
-        while not stop_ticker.wait(1.0):
-            schedule()
-
     writer = Thread(target=history_worker, args=(stop_ticker,), daemon=True, name='labloom-history')
     writer.start()
-    Thread(target=ticker, daemon=True, name='labloom-scheduler').start()
+    Thread(target=ticker, args=(stop_ticker,), daemon=True, name='labloom-scheduler').start()
     try:
         server.serve_forever()
     finally:

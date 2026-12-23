@@ -44,9 +44,16 @@ def _cognito(body):
             'Content-Type': 'application/x-amz-json-1.1',
             'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth'})
         response = connection.getresponse()
-        data = json.loads(response.read(LIMIT))
+        try:
+            data = json.loads(response.read(LIMIT))
+        except ValueError:
+            raise EmporiaError('Emporia sign-in did not return JSON.') from None
+    except (OSError, http.client.HTTPException):
+        raise EmporiaError('Emporia sign-in could not reach the sign-in service. Try again shortly.') from None
     finally:
         connection.close()
+    if not isinstance(data, dict):
+        raise EmporiaError('Emporia sign-in failed (unexpected response).')
     if response.status != 200 or 'AuthenticationResult' not in data:
         raise EmporiaError(_sign_in_message(data.get('__type', '')))
     return data['AuthenticationResult']
@@ -66,13 +73,16 @@ def _expiry(result):
         claims = json.loads(urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
         if isinstance(claims.get('exp'), (int, float)):
             return float(claims['exp'])
-    except (AttributeError, IndexError, ValueError, TypeError):
+    except (AttributeError, IndexError, KeyError, ValueError, TypeError):
         pass
     return time() + float(result.get('ExpiresIn') or 3600)
 
 
 def _store(email, result, fingerprint, refresh_token=None):
-    entry = {'id_token': result['IdToken'], 'refresh_token': result.get('RefreshToken') or refresh_token,
+    id_token = result.get('IdToken')
+    if not id_token:
+        raise EmporiaError('Emporia sign-in did not return an id token.')
+    entry = {'id_token': id_token, 'refresh_token': result.get('RefreshToken') or refresh_token,
              'expiry': _expiry(result), 'fingerprint': fingerprint}
     with LOCK:
         TOKENS[email] = entry
@@ -95,8 +105,8 @@ def tokens(email, password):
             try:
                 result = _cognito({'AuthFlow': 'REFRESH_TOKEN_AUTH', 'ClientId': CLIENT_ID,
                                    'AuthParameters': {'REFRESH_TOKEN': cached['refresh_token']}})
-            except EmporiaError:
-                pass  # the refresh token is no longer valid; fall through to a full sign-in
+            except (EmporiaError, OSError, http.client.HTTPException):
+                pass  # the refresh token is no longer valid or the refresh failed transiently; fall through to a full sign-in
             else:
                 return _store(email, result, fingerprint, refresh_token=cached['refresh_token'])
         return _store(email, _cognito({'AuthFlow': 'USER_PASSWORD_AUTH', 'ClientId': CLIENT_ID,
@@ -131,6 +141,8 @@ def request(path, params=None, *, email, password, legacy=False, client=None):
             raise EmporiaError('Emporia rejected the session. Verify the account email and password.')
         except json.JSONDecodeError:
             raise EmporiaError('Emporia did not return JSON. The cloud API may be changing.') from None
+        except (OSError, http.client.HTTPException):
+            raise EmporiaError('Emporia could not reach the cloud API. Try again shortly.') from None
         finally:
             if client is None:
                 connection.close()

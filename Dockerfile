@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.13.9-slim
 LABEL org.opencontainers.image.source="https://github.com/matthewaasi/LabLoom"
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

@@ -74,13 +74,19 @@ OPTIONS = {
 
 def selected(config):
     fields = METRICS[config['kind']]
-    return config.get('metrics', [field['id'] for field in fields if field['default']])
+    metrics = config.get('metrics')
+    if metrics is None:
+        metrics = [field['id'] for field in fields if field['default']]
+    return metrics
 
 
 def size(value):
-    if value is None or value < 0:
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
         return None
-    amount = float(value)
+    if not math.isfinite(amount) or amount < 0:
+        return None
     for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
         if amount < 1024 or unit == 'TiB':
             return f'{amount:,.1f} {unit}'
@@ -169,7 +175,7 @@ class Reader:
                 if inventory:
                     self.runtime[keys] = (monotonic() + INVENTORY_TTL, values)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ElementTree.ParseError,
-                http.client.HTTPException) as error:
+                http.client.HTTPException, OverflowError, ZeroDivisionError) as error:
             if isinstance(error, TimeoutError):
                 reason = 'The request timed out before the service replied.'
             elif isinstance(error, (OSError, http.client.HTTPException, UnicodeError)):
@@ -510,13 +516,16 @@ def plex(config, r):
             decision = 'Direct Play'
             if transcode is not None:
                 decisions = [transcode.get('videoDecision'), transcode.get('audioDecision')]
-                decision = 'Transcode' if 'transcode' in decisions else 'Direct Stream' if 'copy' in decisions else None
+                if 'transcode' in decisions:
+                    decision = 'Transcode'
+                elif 'copy' in decisions:
+                    decision = 'Direct Stream'
             # Coerce each attribute on its own so one odd session value cannot blank
             # every Plex metric on the card.
             progress = None
             try:
                 position, length = float(item.get('viewOffset') or 0), float(item.get('duration') or 0)
-                progress = pct(position / length, 100) if position and length > 0 else None
+                progress = pct(position / length, 100) if length > 0 else None
             except (TypeError, ValueError):
                 pass
             user = item.find('User')
@@ -529,7 +538,7 @@ def plex(config, r):
                                   for _, _, _, transcode in active),
                 'local': sum(session is not None and session.get('location') == 'lan' for _, _, session, _ in active),
                 'remote': sum(session is not None and session.get('location') == 'wan' for _, _, session, _ in active),
-                'now': [row(*item) for item in items[:5]]}
+                'now': [row(*item) for item in active[:5]]}
     r.source(('playing', 'paused', 'transcodes', 'now', 'local', 'remote'), lambda: get('/status/sessions'), sessions, probe=True)
 
     def libraries():
@@ -576,10 +585,14 @@ def seerr(config, r):
 
 def audiobookshelf(config, r):
     r.headers = {'Authorization': f"Bearer {config['key']}"}
-    libraries = r.get('/api/libraries')['libraries']
-    r.successes += 1
-    r.values['libraries'] = [item.get('name') for item in libraries]
-    r.options = {'libraries': [{'id': item['id'], 'name': item.get('name', item['id'])} for item in libraries]}
+    libraries = []
+
+    def summarize_libraries(items):
+        nonlocal libraries
+        libraries = items
+        r.options = {'libraries': [{'id': item['id'], 'name': item.get('name', item['id'])} for item in libraries]}
+        return {'libraries': [item.get('name') for item in libraries]}
+    r.source(('libraries',), lambda: r.get('/api/libraries')['libraries'], summarize_libraries, probe=True)
     chosen = config.get('library_id')
     library = next((item for item in libraries if item['id'] == chosen), None) if chosen else next(iter(libraries), None)
     if library:
@@ -686,11 +699,11 @@ def unifi(config, r):
         def stats(data):
             heartbeat = data.get('lastHeartbeatAt')
             age = None
-            if heartbeat:
+            if isinstance(heartbeat, str) and heartbeat:
                 try:
                     stamp = datetime.fromisoformat(heartbeat.replace('Z', '+00:00'))
                     age = max(0, int((datetime.now(timezone.utc) - stamp).total_seconds()))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, AttributeError):
                     pass
             return {'sample': f'{age}s old' if age is not None else None, 'uptime': duration(data.get('uptimeSec')),
                     'cpu': pct(data.get('cpuUtilizationPct')), 'memory': pct(data.get('memoryUtilizationPct'))}
@@ -796,12 +809,12 @@ def emporia_usage(r, gid):
     try:
         return r.get('/AppAPI', {'apiMethod': 'getDeviceListUsages', 'deviceGids': str(gid), 'instant': instant,
                                  'scale': '1S', 'energyUnit': 'KilowattHours'}, legacy=True)
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         data = r.get('/v1/customers/devices/usages', {'device_gids': str(gid), 'instant': instant,
                                                       'scale': 'SECOND', 'energy_unit': 'KILOWATT_HOURS'})
     try:
         channels = r.get('/v1/customers/devices/channels')
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return data
     names = {}
     for item in channels if isinstance(channels, list) else []:
@@ -925,9 +938,10 @@ def emporia_evse(config, r):
         if charger.get('connected') is not True:
             return {'status': 'Offline'}
         limit, maximum = charger.get('charging_rate'), charger.get('max_charging_rate')
-        if isinstance(limit, (int, float)):
+        valid_limit = isinstance(limit, (int, float)) and not isinstance(limit, bool) and math.isfinite(limit)
+        if valid_limit:
             r.raw['rate'] = float(limit)
-        amps = f'{limit:g} A' if isinstance(limit, (int, float)) else None
+        amps = f'{limit:g} A' if valid_limit else None
         ceiling = f' of {maximum:g} A max' if isinstance(maximum, (int, float)) and amps else ''
         return {'status': str(charger.get('charger_status') or '').replace('_', ' ').title() or None,
                 'rate': details(amps + ceiling) if amps else None}
@@ -973,9 +987,22 @@ def unraid_samples():
         try:
             with (directory / name).open() as stream:
                 age = max(0, int(time() - os.fstat(stream.fileno()).st_mtime))
-                if age <= 10:
-                    return stream.read(4096).split(), age
-        except OSError:
+                if age > 10:
+                    return [], None
+                parts, total = [], 0
+                while True:
+                    chunk = stream.read(4096)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > 1_048_576:
+                        return [], None
+                    parts.append(chunk)
+                age = max(0, int(time() - os.fstat(stream.fileno()).st_mtime))
+                if age > 10:
+                    return [], None
+                return ''.join(parts).split(), age
+        except (OSError, UnicodeDecodeError):
             pass
         return [], None
 
@@ -1072,6 +1099,9 @@ def collect_metrics(config, raw=None, runtime=None):
             reader.ids.add('power')
         try:
             READERS[kind](config, reader)
+        except (ValueError, OSError, http.client.HTTPException):
+            if not reader.successes:
+                raise
         finally:
             reader.client.close()
         if not reader.successes and reader.failures:

@@ -41,13 +41,26 @@ async function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
   };
-  const response = await fetch('/api/' + path, options);
-  const data = await response.json();
+  // 15s timeout; duplicate polls are already de-duplicated by the refreshing /
+  // loadingSeries guards and stale results are discarded by request counters.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  let response;
+  try {
+    response = await fetch('/api/' + path, {...options, signal: controller.signal});
+  } finally {
+    clearTimeout(timer);
+  }
+  let data = null;
+  try {
+    const text = await response.text();
+    if (text) data = JSON.parse(text);
+  } catch { /* non-JSON body: fall through to the status-based error below */ }
   if (!response.ok) {
     if (response.status === 401 && state.session) showSession();
-    throw new Error(data.error);
+    throw new Error((data && typeof data === 'object' && data.error) || response.statusText || 'Request failed');
   }
-  return data;
+  return data ?? {};
 }
 
 // The integration catalog, metric specs, and option definitions never change while
@@ -98,8 +111,8 @@ function render() {
   const term = $('#filter').value.toLowerCase().trim();
   const matches = state.services.filter(service =>
     [service.name, service.group, state.catalog[service.kind]?.[0] || ''].some(value => value.toLowerCase().includes(term)));
-  const online = state.services.filter(service => service.snapshot.status === 'online').length;
-  const errors = state.services.filter(service => service.snapshot.status === 'error').length;
+  const online = state.services.filter(service => service.snapshot?.status === 'online').length;
+  const errors = state.services.filter(service => service.snapshot?.status === 'error').length;
   $('#summary').textContent = state.services.length
     ? [online + ' online', errors ? errors + ' need attention' : '', state.services.length + ' configured'].filter(Boolean).join(' · ')
     : 'Your homelab at a glance';
@@ -215,7 +228,7 @@ function attention(service) {
 }
 
 function card(service) {
-  const result = service.snapshot;
+  const result = service.snapshot || {};
   // Downloads group: green everything while something is actively downloading.
   const downloading = service.group === 'Downloads' && Number(result.metrics?.['Active downloads']) > 0;
   // slskd: cyan the card while any private message is unacknowledged.
@@ -242,7 +255,7 @@ function card(service) {
   }
   top.append(title);
   const status = {online:'Online', error:'Check setup', pending:'Checking'};
-  top.append(element('span', status[result.status], 'status ' + result.status));
+  top.append(element('span', status[result.status] || 'Checking', 'status ' + (result.status || 'pending')));
   article.append(top);
   if (result.error) article.append(element('p', result.error, 'card-error'));
   const metrics = element('dl');
@@ -316,8 +329,8 @@ function edit(service) {
       return option;
     }));
   if (service) {
-    for (const key of ['kind', 'name', 'group', 'url']) form.elements[key].value = service[key];
-    form.elements.allow_self_signed.checked = service.allow_self_signed;
+    for (const key of ['kind', 'name', 'group', 'url']) if (service[key] !== undefined) form.elements[key].value = service[key];
+    if (service.allow_self_signed !== undefined) form.elements.allow_self_signed.checked = service.allow_self_signed;
   }
   fields();
   editor.showModal();
@@ -325,7 +338,9 @@ function edit(service) {
 
 function fields() {
   const kind = $('#kind').value;
-  const [name, group, credentials] = state.catalog[kind];
+  const entry = state.catalog?.[kind];
+  if (!entry) return;
+  const [name, group, credentials] = entry;
   form.elements.name.placeholder = name;
   form.elements.group.placeholder = group;
   const suggestion = suggestedAddress(kind);
@@ -355,7 +370,7 @@ function fields() {
     label.append(input);
     return label;
   }));
-  $('#integration-options').replaceChildren(...(state.options[kind] || []).map(([field, title]) => {
+  $('#integration-options').replaceChildren(...(state.options?.[kind] || []).map(([field, title]) => {
     const label = element('label', title, field === 'viewer_details' ? 'check' : undefined);
     if (field === 'rate_unit') {
       const select = element('select');
@@ -387,7 +402,7 @@ function fields() {
     return label;
   }));
   const saved = editing?.kind === kind ? editing.metrics : undefined;
-  $('#metric-fields').replaceChildren(...state.metrics[kind].map(metric => {
+  $('#metric-fields').replaceChildren(...(state.metrics?.[kind] || []).map(metric => {
     const label = element('label', undefined, 'check');
     const input = element('input');
     input.type = 'checkbox';
@@ -397,7 +412,7 @@ function fields() {
     label.append(input, document.createTextNode(metric.label));
     return label;
   }));
-  if (editing?.kind === kind) showLibraries(editing.snapshot.options?.libraries);
+  if (editing?.kind === kind) showLibraries(editing.snapshot?.options?.libraries);
   $('#test-result').textContent = '';
 }
 
@@ -567,12 +582,17 @@ let seriesRequest = 0;
 let loadingSeries = false;
 async function loadSeries(force = false) {
   if (!state.historyEnabled || (loadingSeries && !force)) return;
-  const targets = state.services.filter(service => {
-    if (!cloudKinds.includes(service.kind) || service.snapshot.status !== 'online') return false;
-    const visible = state.metrics[service.kind].some(metric =>
-      ['power', 'rate'].includes(metric.id) && Object.hasOwn(service.snapshot.metrics, metric.label));
-    return visible && (force || Date.now() >= (state.seriesAt[service.id] || 0));
-  });
+  let targets;
+  try {
+    targets = state.services.filter(service => {
+      if (!cloudKinds.includes(service.kind) || service.snapshot?.status !== 'online') return false;
+      const visible = (state.metrics?.[service.kind] || []).some(metric =>
+        ['power', 'rate'].includes(metric.id) && Object.hasOwn(service.snapshot?.metrics || {}, metric.label));
+      return visible && (force || Date.now() >= (state.seriesAt[service.id] || 0));
+    });
+  } catch {
+    return; // stale/partial state must not break the poll loop
+  }
   if (!targets.length) return;
   const request = ++seriesRequest;
   loadingSeries = true;
@@ -620,7 +640,7 @@ async function refresh(force = false) {
     $('#tabs').hidden = !emporiaReady;
     if (!emporiaReady && state.view === 'emporia') setView('overview');
     if (force || !unchanged) render();
-    loadSeries(force);
+    loadSeries(force).catch(() => {}); // series are best-effort; never break refresh
   } catch (error) {
     $('#notice').textContent = error.message;
   } finally {
@@ -662,6 +682,7 @@ async function showSession() {
     emporia.devices = [];
     emporia.device = '';
     emporia.drill = null;
+    emporiaControlsKey = '';
     pushUnraid({});
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
     for (const selector of ['#groups', '#emporia-chart', '#emporia-summary', '#emporia-circuits']) {
@@ -741,10 +762,14 @@ let unraidRamTotal = null;
 function pushUnraid(graphs) {
   graphs = graphs || {};
   const now = Date.now();
-  for (const name of Object.keys(unraidBuffers)) if (!(name in graphs)) unraidBuffers[name] = [];
   for (const [name, value] of Object.entries(graphs)) {
+    if (!Number.isFinite(value)) continue;
     const buffer = unraidBuffers[name] || (unraidBuffers[name] = []);
     buffer.push([now, value]);
+  }
+  // Age out by receipt time only: a metric missing from one poll keeps its
+  // recent samples until they fall outside the 60-second window.
+  for (const buffer of Object.values(unraidBuffers)) {
     while (buffer.length && now - buffer[0][0] > 60_000) buffer.shift();
   }
   renderBanner();
@@ -798,7 +823,8 @@ function createBannerCell(name, label, unit) {
 }
 
 function updateBannerCell(entry) {
-  const points = unraidBuffers[entry.name] || [];
+  const points = (unraidBuffers[entry.name] || []).filter(([stamp, value]) => Number.isFinite(stamp) && Number.isFinite(value));
+  if (!points.length) return;
   const {left, top} = BANNER_GEO;
   const plotW = BANNER_GEO.width - left - BANNER_GEO.right, plotH = BANNER_GEO.height - top - BANNER_GEO.bottom;
   // Percent graphs keep a fixed 0–100 scale; GiB graphs scale to the host total when the
@@ -994,6 +1020,7 @@ function emporiaLiveView(chart) {
   }
 
   function closestStamp(fraction) {
+    if (!stamps.length) return undefined;
     return stamps.reduce((nearest, stamp) =>
       Math.abs(xAt(stamp) - fraction) < Math.abs(xAt(nearest) - fraction) ? stamp : nearest, stamps[0]);
   }
@@ -1074,6 +1101,10 @@ function emporiaLiveView(chart) {
     }
 
     stamps = [...new Set(series.flatMap(item => item.points.map(point => point.t)))].sort((a, b) => a - b);
+    if (!stamps.length) {
+      showSample(undefined);
+      return;
+    }
     const intervals = stamps.slice(1).map((stamp, index) => stamp - stamps[index]).sort((a, b) => a - b);
     const gap = intervals.length < 2 ? Infinity : 2.5 * intervals[Math.floor((intervals.length - 1) / 2)];
     const now = Date.now() / 1000;
@@ -1342,38 +1373,46 @@ function emporiaChart(buckets, resolution) {
   return svg;
 }
 
+let emporiaControlsKey = '';
 function renderEmporia() {
   const kinds = [...new Set(state.services.map(item => item.kind).filter(kind => kind in EMPORIA_LABELS))];
   if (!kinds.length) return;
   if (!kinds.includes(emporia.kind)) emporia.kind = kinds[0];
-  const kindField = $('#emporia-kind-field');
-  kindField.hidden = kinds.length < 2;
-  const kindSelect = $('#emporia-kind');
-  kindSelect.replaceChildren(...kinds.map(kind => {
-    const option = element('option', EMPORIA_LABELS[kind]);
-    option.value = kind;
-    return option;
-  }));
-  kindSelect.value = emporia.kind;
-  const deviceField = $('#emporia-device-field');
-  deviceField.hidden = emporia.devices.length < 2;
-  const deviceSelect = $('#emporia-device');
-  deviceSelect.replaceChildren(...emporia.devices.map(device => {
-    const option = element('option', device.name || device.device_id);
-    option.value = device.device_id;
-    return option;
-  }));
-  if (emporia.device) deviceSelect.value = emporia.device;
-  const ranges = $('#emporia-range');
-  ranges.replaceChildren(...[['live', 'Live'], ['today', 'Today'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([id, label]) => {
-    const node = button(label, () => {
-      emporia.preset = id;
-      emporia.drill = null;
-      loadEmporia();
-    });
-    node.classList.toggle('active', !emporia.drill && emporia.preset === id);
-    return node;
-  }));
+  // Rebuild selects/range buttons only when their inputs actually change,
+  // not on every 30-second poll.
+  const controlsKey = JSON.stringify([kinds, emporia.devices.map(device => [device.device_id, device.name || '']),
+    emporia.kind, emporia.device, emporia.preset, !!emporia.drill]);
+  if (controlsKey !== emporiaControlsKey) {
+    emporiaControlsKey = controlsKey;
+    const kindField = $('#emporia-kind-field');
+    kindField.hidden = kinds.length < 2;
+    const kindSelect = $('#emporia-kind');
+    kindSelect.replaceChildren(...kinds.map(kind => {
+      const option = element('option', EMPORIA_LABELS[kind]);
+      option.value = kind;
+      return option;
+    }));
+    kindSelect.value = emporia.kind;
+    const deviceField = $('#emporia-device-field');
+    deviceField.hidden = emporia.devices.length < 2;
+    const deviceSelect = $('#emporia-device');
+    deviceSelect.replaceChildren(...emporia.devices.map(device => {
+      const option = element('option', device.name || device.device_id);
+      option.value = device.device_id;
+      return option;
+    }));
+    if (emporia.device) deviceSelect.value = emporia.device;
+    const ranges = $('#emporia-range');
+    ranges.replaceChildren(...[['live', 'Live'], ['today', 'Today'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([id, label]) => {
+      const node = button(label, () => {
+        emporia.preset = id;
+        emporia.drill = null;
+        loadEmporia();
+      });
+      node.classList.toggle('active', !emporia.drill && emporia.preset === id);
+      return node;
+    }));
+  }
   const summary = $('#emporia-summary');
   summary.replaceChildren();
   const chart = $('#emporia-chart');

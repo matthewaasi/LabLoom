@@ -82,14 +82,25 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
-read -r total idle < <(cpu_totals)
+total=''
+idle=''
+while [[ ! $total =~ ^[0-9]+$ || ! $idle =~ ^[0-9]+$ ]]; do
+  read -r total idle < <(cpu_totals) || true
+  if [[ ! $total =~ ^[0-9]+$ || ! $idle =~ ^[0-9]+$ ]]; then
+    total=''
+    idle=''
+    sleep 2
+  fi
+done
 while sleep 2; do
-  read -r next_total next_idle < <(cpu_totals)
+  read -r next_total next_idle < <(cpu_totals) || continue
+  [[ $next_total =~ ^[0-9]+$ && $next_idle =~ ^[0-9]+$ ]] || continue
   read -r memory_total memory_available < <(awk '
     /^MemTotal:/ { total = $2 }
     /^MemAvailable:/ { available = $2; found = 1 }
     END { if (total > 0 && found) print total, available; else exit 1 }
-  ' "$proc_root/meminfo")
+  ' "$proc_root/meminfo") || continue
+  [[ $memory_total =~ ^[0-9]+$ && $memory_available =~ ^[0-9]+$ ]] || continue
   printf '%s %s %s %s\n' "$((next_total - total))" "$((next_idle - idle))" "$memory_total" "$memory_available" > "$output/.system.tmp"
   mv -f -- "$output/.system.tmp" "$output/system"
   total=$next_total

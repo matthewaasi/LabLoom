@@ -235,6 +235,74 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual([s['name'] for s in server.STATE['services']], ['three', 'two', 'one'])
 
+    def test_ticker_survives_schedule_raising(self):
+        stop = threading.Event()
+        calls = []
+
+        def flaky_schedule():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError('boom')
+            stop.set()
+
+        with patch.object(server, 'schedule', side_effect=flaky_schedule):
+            thread = threading.Thread(target=server.ticker, args=(stop,), daemon=True)
+            thread.start()
+            thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertGreaterEqual(len(calls), 2)  # kept ticking after the first failure
+
+    def test_loaded_state_must_be_a_dict_with_typed_keys(self):
+        for bad in ([], 'state', 42, None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                server.validate_loaded_state(bad)
+        with self.assertRaises(ValueError):
+            server.validate_loaded_state({'services': 'nope'})
+        with self.assertRaises(ValueError):
+            server.validate_loaded_state({'poll_intervals': []})
+        with self.assertRaises(ValueError):
+            server.validate_loaded_state({'password': 'secret'})
+        good = server.validate_loaded_state({'services': [], 'poll_intervals': {}, 'password': None, 'passwordless': 1})
+        self.assertIs(good['passwordless'], True)
+
+    def test_chunked_post_closes_connection(self):
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
+            sock.settimeout(3)
+            sock.sendall(b'POST /api/settings HTTP/1.1\r\nHost: labloom\r\n'
+                         b'Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n')
+            data = b''
+            closed = False
+            try:
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        closed = True
+                        break
+                    data += chunk
+            except (socket.timeout, ConnectionError):
+                pass
+        self.assertIn(b' 400 ', data)
+        self.assertTrue(closed, 'chunked POST must close the connection')
+
+    def test_if_none_match_star_weak_and_list_return_304(self):
+        conn = self.connection()
+        response, _, _ = self.request('GET', '/app.js', connection=conn)
+        etag = response.getheader('ETag')
+        conn.close()
+        for header in ('*', 'W/' + etag, '"stale", ' + etag):
+            conn = self.connection()
+            response, data, _ = self.request('GET', '/app.js', headers={'If-None-Match': header}, connection=conn)
+            conn.close()
+            self.assertEqual((response.status, data), (304, b''), header)
+
+    def test_gzip_q_zero_variants_are_rejected(self):
+        for header in ('gzip;q=0.0', 'gzip;q=0.00', 'gzip;q=0'):
+            conn = self.connection()
+            response, plain, _ = self.request('GET', '/app.js', headers={'Accept-Encoding': header}, connection=conn)
+            conn.close()
+            self.assertIsNone(response.getheader('Content-Encoding'), header)
+            self.assertTrue(plain.startswith(b'<!') or plain.startswith(b'const ') or b'function' in plain[:200], header)
+
     def test_polling_settings_and_history_endpoints_still_work(self):
         conn = self.connection()
         self.request('POST', '/api/setup', {'passwordless': True}, connection=conn)
@@ -251,6 +319,30 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(response.status, 200)  # history is unconfigured here; the reason rides the payload
         self.assertIn('error', json.loads(data))
         conn.close()
+
+
+class SaveAndCleanTests(unittest.TestCase):
+    def test_save_is_atomic_and_restricted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous = dict(server.STATE)
+            try:
+                with patch.object(server, 'DATA', Path(directory)):
+                    server.save({'poll_intervals': {'unraid': 3}})
+                target = Path(directory) / 'dashboard.json'
+                self.assertEqual(json.loads(target.read_text())['poll_intervals'], {'unraid': 3})
+                if os.name != 'nt':  # Windows chmod does not enforce Unix permission bits
+                    self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(list(Path(directory).glob('.dashboard-*')), [])
+            finally:
+                server.STATE.clear()
+                server.STATE.update(previous)
+
+    def test_clean_blocks_metadata_literal_ips_but_allows_lan(self):
+        for url in ('http://169.254.169.254/latest', 'http://[fd00:ec2::254]/'):
+            with self.assertRaises(ValueError, msg=url):
+                server.clean(dict(kind='radarr', url=url, key='x'))
+        for url in ('http://192.168.1.10:7878', 'http://127.0.0.1:7878'):
+            self.assertEqual(server.clean(dict(kind='radarr', url=url, key='x'))['url'], url)
 
 
 if __name__ == '__main__':

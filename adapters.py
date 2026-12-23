@@ -56,7 +56,18 @@ def tls_context(unverified):
 
 class Client:
     def __init__(self, config):
-        self.url = urlsplit(config['url'])
+        try:
+            self.url = urlsplit(config['url'])
+        except ValueError:
+            raise ValueError('Service URL is invalid.') from None
+        if self.url.scheme not in ('http', 'https'):
+            raise ValueError('Service URL must use http or https.')
+        try:
+            port = self.url.port
+        except ValueError:
+            raise ValueError('Service URL contains an invalid port.') from None
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError('Service URL port must be between 1 and 65535.')
         self.cookie = ''
         self.unverified = bool(config.get('allow_self_signed'))
         self.connection = None
@@ -91,7 +102,10 @@ class Client:
                 connection = self.connect(wait)
                 connection.request(method, target, body, headers)
                 response = connection.getresponse()
-            except (ConnectionError, http.client.RemoteDisconnected):
+            except (ConnectionError, http.client.HTTPException):
+                # A stale reused connection may fail before a usable response
+                # arrives. Retry it once (HTTPException covers BadStatusLine
+                # and IncompleteRead) only for idempotent GETs.
                 if not reused or method != 'GET':
                     raise
                 self.close()
@@ -105,9 +119,14 @@ class Client:
                 raise ServiceError(response.status, 'The service rejected the credentials or denied access.')
             if response.status >= 300:
                 raise ServiceError(response.status, f'The service returned HTTP {response.status}. Check its base URL and API permissions.')
-            cookie = response.getheader('Set-Cookie')
-            if cookie:
-                self.cookie = cookie.split(';', 1)[0]
+            getheaders = getattr(response, 'getheaders', None)
+            cookies = getheaders('Set-Cookie') if callable(getheaders) else None
+            if not isinstance(cookies, (list, tuple)):
+                cookie = response.getheader('Set-Cookie')
+                cookies = [cookie] if cookie else []
+            pairs = [cookie.split(';', 1)[0] for cookie in cookies if cookie]
+            if pairs:
+                self.cookie = '; '.join(pairs)
             data = response.read(limit + 1)
             if len(data) > limit:
                 raise ValueError('The service response exceeds the size limit.')
@@ -123,11 +142,30 @@ def apcups(url):
         with connection.makefile('rb') as stream:
             connection.sendall(b'\x00\x06status')
             chunks = []
+            total = 0
             for _ in range(100):
-                size = struct.unpack('!H', stream.read(2))[0]
+                header = b''
+                while len(header) < 2:
+                    part = stream.read(2 - len(header))
+                    if not part:
+                        raise ValueError('apcupsd closed the connection before sending a complete status header.')
+                    header += part
+                total += len(header)
+                if total > 65_536:
+                    raise ValueError('apcupsd status exceeds the size limit.')
+                size = struct.unpack('!H', header)[0]
                 if not size:
                     break
-                chunks.append(stream.read(size))
+                if total + size > 65_536:
+                    raise ValueError('apcupsd status exceeds the size limit.')
+                data = b''
+                while len(data) < size:
+                    part = stream.read(size - len(data))
+                    if not part:
+                        raise ValueError('apcupsd closed the connection before sending a complete status frame.')
+                    data += part
+                total += len(data)
+                chunks.append(data)
     fields = dict(re.findall(r'^\s*(\w+)\s*:\s*(.*?)\s*$', b''.join(chunks).decode().replace('\r', '').replace('\x00', ''), re.M))
     if 'STATUS' not in fields:
         raise ValueError('apcupsd did not return a UPS status.')

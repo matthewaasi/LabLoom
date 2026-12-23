@@ -220,8 +220,9 @@ class HistoryTests(unittest.TestCase):
             history.record('abc', 'emporia_vue', {'power': 1.0})
             history.prune(30)
             history.series('abc', hours=24, points=4)
-            history.emporia_series('emporia_vue', 'HOURS', None, None, 'UTC')
-            history.emporia_series('emporia_evse', 'DAYS', None, None, 'UTC')
+            start = datetime(2024, 12, 4, tzinfo=timezone.utc)
+            history.emporia_series('emporia_vue', 'HOURS', start, start + timedelta(days=1), 'UTC')
+            history.emporia_series('emporia_evse', 'DAYS', start, start + timedelta(days=1), 'UTC')
         kinds = ''.join('I' if s.startswith('INSERT') else 'D' if s.startswith('DELETE') else 'S' for s in sqls)
         self.assertIn('IDS', kinds)
 
@@ -258,6 +259,10 @@ class EmporiaSeriesTests(unittest.TestCase):
             with self.assertRaises(history.HistoryError):
                 history.emporia_series('emporia_vue', 'NOPE', None, None)
             driver.assert_not_called()
+        with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver') as driver:
+            with self.assertRaisesRegex(history.HistoryError, 'history window'):
+                history.emporia_series('emporia_vue', 'HOURS', None, None)
+            driver.assert_not_called()
 
     def test_aggregates_recorded_rows_into_viewer_series(self):
         recorder = Recorder()
@@ -280,8 +285,9 @@ class EmporiaSeriesTests(unittest.TestCase):
     def test_device_filter_is_parameterized_and_lists_devices(self):
         recorder = Recorder()
         recorder.device_rows = [['VUE2SERIAL'], ['EVSE0001']]
+        start = datetime(2024, 12, 4, tzinfo=timezone.utc)
         with patch.dict(os.environ, CONFIGURED, clear=True), patch.object(history, '_driver', recorder.driver):
-            payload = history.emporia_series('emporia_vue', 'HOURS', None, None, 'UTC', device='VUE2SERIAL')
+            payload = history.emporia_series('emporia_vue', 'HOURS', start, start + timedelta(days=1), 'UTC', device='VUE2SERIAL')
         statement, params = next((call[0], call[1]) for call in recorder.calls
                                  if isinstance(call[0], str) and call[0].startswith('WITH'))
         self.assertIn("s.values ->> 'device'", statement)

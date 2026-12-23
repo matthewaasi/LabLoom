@@ -46,16 +46,25 @@ def settings():
     """Return the parsed connection settings, or None when history is not configured."""
     url = os.getenv('LABLOOM_PG_URL', '').strip()
     if url:
-        parsed = urlsplit(url)
-        if parsed.scheme not in ('postgres', 'postgresql') or not parsed.hostname:
+        try:
+            parsed = urlsplit(url)
+            hostname = parsed.hostname
+        except ValueError:
+            raise HistoryError('LABLOOM_PG_URL is invalid.') from None
+        if parsed.scheme not in ('postgres', 'postgresql') or not hostname:
             raise HistoryError('LABLOOM_PG_URL must be a postgres:// connection URL.')
         try:
             port = parsed.port or 5432
         except ValueError:
             raise HistoryError('LABLOOM_PG_URL contains an invalid port.') from None
-        return {'host': parsed.hostname, 'port': port,
+        try:
+            user = unquote(parsed.username or '')
+            password = unquote(parsed.password or '')
+        except ValueError:
+            raise HistoryError('LABLOOM_PG_URL is invalid.') from None
+        return {'host': hostname, 'port': port,
                 'database': unquote(parsed.path.lstrip('/')) or 'labloom',
-                'user': unquote(parsed.username or ''), 'password': unquote(parsed.password or '')}
+                'user': user, 'password': password}
     host = os.getenv('LABLOOM_PG_HOST', '').strip()
     if not host:
         return None
@@ -79,6 +88,8 @@ def status():
         configured = False
         try:
             configured = settings() is not None
+            if CONNECTION is not None:
+                STATUS['error'] = None
         except HistoryError as error:
             STATUS['error'] = str(error)
         return {'configured': configured, 'connected': CONNECTION is not None and STATUS['error'] is None,
@@ -119,8 +130,10 @@ def _connect():
 def retryable(error):
     detail = error.args[0] if error.args else None
     if isinstance(detail, dict):
-        code = detail.get('C', '')
-        return code.startswith('08') or code in ('40001', '40P01', '57P01', '57P02', '57P03')
+        code = detail.get('C')
+        if isinstance(code, str) and code:
+            return code.startswith('08') or code in ('40001', '40P01', '57P01', '57P02', '57P03')
+        # No usable SQLSTATE code: fall through to the text/OSError checks.
     return isinstance(error, (OSError, EOFError)) or any(
         text in str(error).lower() for text in ('network error', 'closed the connection', 'connection refused',
                                                 'connection is closed', 'connection reset', 'broken pipe'))
@@ -167,12 +180,18 @@ def ping():
 def record(service_id, kind, values, captured=None):
     """Reuse the capture identity across reconnects and delayed queue retries."""
     captured = captured or datetime.now(timezone.utc)
+    if captured.tzinfo is None:
+        captured = captured.replace(tzinfo=timezone.utc)
     sample_id = uuid5(NAMESPACE_URL, service_id + '/' + captured.isoformat())
+    try:
+        payload = json.dumps(values, allow_nan=False)
+    except ValueError:
+        raise HistoryError('History values contain non-finite numbers that cannot be stored.') from None
     _run('INSERT INTO labloom_samples (sample_id, service_id, kind, captured_at, values) '
          'VALUES (:sample_id, :service_id, :kind, :captured, :values) '
          'ON CONFLICT (sample_id) WHERE sample_id IS NOT NULL DO NOTHING',
          {'sample_id': str(sample_id), 'service_id': service_id, 'kind': kind,
-          'captured': captured, 'values': json.dumps(values, allow_nan=False)})
+          'captured': captured, 'values': payload})
     if captured.date() < datetime.now(timezone.utc).date():
         completed_window.cache_clear()
 
@@ -290,14 +309,15 @@ def emporia_series(kind, resolution, start, end, zone='UTC', device=None):
     if settings() is None:
         raise HistoryError('The Emporia tab charts the Postgres history, which is not configured. '
                            'Set the LABLOOM_PG_* variables on the container to start recording samples.')
-    if start is not None and end is not None:
-        if start.tzinfo is None or end.tzinfo is None or end <= start:
-            raise HistoryError('Enter an ordered history window with time zone offsets.')
-        if end - start > timedelta(days=MAX_DAYS + 1):
-            raise HistoryError('History window exceeds the maximum retention period.')
-        end = min(end, datetime.now(timezone.utc))
-        if end <= start:
-            return {'resolution': resolution, 'devices': [], 'series': [], 'device_id': ''}
+    if start is None or end is None:
+        raise HistoryError('Enter an ordered history window with time zone offsets.')
+    if start.tzinfo is None or end.tzinfo is None or end <= start:
+        raise HistoryError('Enter an ordered history window with time zone offsets.')
+    if end - start > timedelta(days=MAX_DAYS + 1):
+        raise HistoryError('History window exceeds the maximum retention period.')
+    end = min(end, datetime.now(timezone.utc))
+    if end <= start:
+        return {'resolution': resolution, 'devices': [], 'series': [], 'device_id': ''}
     devices = sorted({str(row[0]) for row in window_rows(device_rows, kind, start, end) if row and row[0]})
     if start is not None and device not in devices:
         device = devices[0] if devices else None
@@ -324,19 +344,31 @@ def emporia_series(kind, resolution, start, end, zone='UTC', device=None):
                 channel = next(iter(candidates))
                 if channel in (overlapping or ()):
                     continue
+        key = (serial, channel)
         if label:
-            names[channel] = label
+            names[key] = label
         else:
-            names.setdefault(channel, name)
-        points = totals.setdefault(channel, {})
+            names.setdefault(key, name)
+        points = totals.setdefault(key, {})
         points[bucket] = points.get(bucket, 0.0) + float(kwh)
-    series = []
-    for channel, buckets in totals.items():
-        name = names[channel]
-        if list(names.values()).count(name) > 1:
+    # Flatten the per-device grouping back to channel-only series, keeping
+    # same-named circuits from different devices as separate entries.
+    display_names = {}
+    for (serial, channel), buckets in totals.items():
+        name = names[(serial, channel)]
+        if Counter(names.values())[name] > 1:
             name += ' (' + channel.removeprefix('branch:') + ')'
-        series.append({'name': name, 'points': [{'start': stamp.isoformat(), 'kwh': round(value, 6)}
-                                                 for stamp, value in sorted(buckets.items())]})
+        display_names[(serial, channel)] = name
+    if len(display_names) != len(set(display_names.values())):
+        seen = Counter(display_names.values())
+        for key, name in list(display_names.items()):
+            if seen[name] > 1 and key[0]:
+                display_names[key] = f'{name} ({key[0]})'
+    series = []
+    for (serial, channel), buckets in totals.items():
+        series.append({'name': display_names[(serial, channel)],
+                       'points': [{'start': stamp.isoformat(), 'kwh': round(value, 6)}
+                                  for stamp, value in sorted(buckets.items())]})
     return {'resolution': resolution, 'devices': [{'device_id': item, 'name': item} for item in devices],
             'device_id': device or '', 'series': series}
 
@@ -419,6 +451,8 @@ def series(service_id, hours=24, points=POINTS, metrics=('power', 'rate')):
     hours accepts fractional values so card sparklines can chart a short live window
     (the overview cards request fifteen minutes) instead of a whole day.
     """
+    if hours <= 0:
+        raise HistoryError('History window must be positive.')
     keys = sorted(set(metrics) & {'power', 'rate'})
     if not keys:
         return {}
