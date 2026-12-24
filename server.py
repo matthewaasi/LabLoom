@@ -35,7 +35,7 @@ import history
 from adapters import CATALOG, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '2.6.8'
+VERSION = '2.6.8.1'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -233,14 +233,20 @@ def clean(data, old=None):
     for field, _ in OPTIONS.get(kind, []):
         if changed and field in SECRET_FIELDS and same_kind.get(field) and not data.get(field):
             raise ValueError('Re-enter local credentials after changing the service address or TLS verification.')
-        value = data.get(field, same_kind.get(field, ''))
-        record[field] = value is True if field == 'viewer_details' else str(value).strip()[:256]
+        if field.startswith('show_'):
+            # Reading toggles default to on for new and pre-toggle cards.
+            record[field] = True if field not in data and field not in same_kind else data.get(field, same_kind.get(field)) is True
+        else:
+            value = data.get(field, same_kind.get(field, ''))
+            record[field] = value is True if field == 'viewer_details' else str(value).strip()[:256]
     if same_kind:
         for user, password in (('email', 'password'), ('username', 'password'), ('local_username', 'local_password')):
             if record.get(user) != old.get(user, '') and user in record and old.get(password) and not data.get(password):
                 raise ValueError('Re-enter the password after changing the account.')
     if record.get('rate_unit') not in (None, '', 'Mbps', 'MiB/s'):
         raise ValueError('Choose Mbps or MiB/s for transfer rates.')
+    if record.get('temp_unit') not in (None, '', '°F', '°C'):
+        raise ValueError('Choose °F or °C for sensor temperatures.')
     fields_requested = data.get('metrics', same_kind.get('metrics'))
     if fields_requested is not None:
         allowed = {field['id'] for field in METRICS[kind]}

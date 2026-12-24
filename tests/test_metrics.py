@@ -325,6 +325,37 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(metrics['Leak reports'][0].split(' · ')[0], 'Garage')
         self.assertEqual(metrics['Low battery'], ['Garage'])
 
+    def test_unifi_protect_sensors_configurable_readings_unit_and_filter(self):
+        sensor = {'name': 'Basement', 'type': 'USL-Environmental', 'state': 'DISCONNECTED',
+                  'featureFlags': {'temperature': {'channelCount': 1}, 'humidity': {'channelCount': 1}, 'light': {'channelCount': 1}},
+                  'stats': {'temperature': {'value': 22.5, 'status': 'neutral'}, 'humidity': {'value': 45.0, 'status': 'neutral'},
+                            'light': {'value': 120, 'status': 'neutral'}},
+                  'wirelessConnectionState': {'batteryStatus': {'percentage': 95, 'isLow': False}}}
+        other = dict(sensor, name='Garage')
+        responses = {'/proxy/protect/integration/v1/sensors': [sensor, other]}
+        metrics, _ = collect('unifi_protect_sensors', responses, temp_unit='°C',
+                             show_light=False, show_battery=False, show_state=False)
+        self.assertEqual(metrics['Sensor readings'][0], 'Basement · 22.5°C · 45% RH')
+        metrics, _ = collect('unifi_protect_sensors', responses, sensor_names=' garage ')
+        self.assertEqual(metrics['Environmental sensors'], 1)
+        self.assertTrue(metrics['Sensor readings'][0].startswith('Garage'))
+        with self.assertRaisesRegex(ValueError, "No sensors matched 'Attic'"):
+            collect('unifi_protect_sensors', responses, sensor_names='Attic')
+
+    def test_unifi_protect_sensors_clean_defaults_readings_on(self):
+        record = clean({'kind': 'unifi_protect_sensors', 'url': 'https://gateway', 'key': 'secret'})
+        for field in ('show_temperature', 'show_humidity', 'show_light', 'show_battery', 'show_state'):
+            self.assertTrue(record[field])
+        self.assertEqual(record['temp_unit'], '')
+        updated = clean({'kind': 'unifi_protect_sensors', 'url': 'https://gateway', 'show_light': False,
+                         'temp_unit': '°C', 'sensor_names': 'Basement'}, record)
+        self.assertFalse(updated['show_light'])
+        self.assertTrue(updated['show_temperature'])
+        self.assertEqual(updated['temp_unit'], '°C')
+        self.assertEqual(updated['sensor_names'], 'Basement')
+        with self.assertRaisesRegex(ValueError, 'Choose °F or °C'):
+            clean({'kind': 'unifi_protect_sensors', 'url': 'https://gateway', 'key': 'secret', 'temp_unit': 'K'})
+
     def test_unifi_protect_sensors_explains_missing_environmental(self):
         with self.assertRaisesRegex(ValueError, 'No USL environmental sensors found'):
             collect('unifi_protect_sensors', {

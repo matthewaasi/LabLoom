@@ -372,25 +372,28 @@ function fields() {
     return label;
   }));
   $('#integration-options').replaceChildren(...(state.options?.[kind] || []).map(([field, title]) => {
-    const label = element('label', title, field === 'viewer_details' ? 'check' : undefined);
-    if (field === 'rate_unit') {
+    const isCheckbox = field === 'viewer_details' || field.startsWith('show_');
+    const label = element('label', title, isCheckbox ? 'check' : undefined);
+    if (field === 'rate_unit' || field === 'temp_unit') {
       const select = element('select');
       select.name = field;
-      for (const unit of ['Mbps', 'MiB/s']) {
+      for (const unit of field === 'rate_unit' ? ['Mbps', 'MiB/s'] : ['°F', '°C']) {
         const option = element('option', unit);
         option.value = unit;
         select.append(option);
       }
-      select.value = (editing?.kind === kind && editing[field]) || 'Mbps';
+      select.value = (editing?.kind === kind && editing[field]) || (field === 'rate_unit' ? 'Mbps' : '°F');
       label.append(select);
       return label;
     }
     const input = element('input');
     input.name = field;
-    input.type = field === 'viewer_details' ? 'checkbox' : field === 'local_password' ? 'password' : 'text';
+    input.type = isCheckbox ? 'checkbox' : field === 'local_password' ? 'password' : 'text';
     if (field === 'viewer_details') input.checked = editing?.kind === kind && editing[field] === true;
+    else if (field.startsWith('show_')) input.checked = !(editing?.kind === kind && editing[field] === false);
     else if (editing?.kind === kind && field.startsWith('local_')) input.placeholder = 'Leave blank to keep existing';
     else if (editing?.kind === kind) input.value = editing[field] || '';
+    if (field === 'sensor_names') input.placeholder = 'Blank shows all sensors';
     if (field === 'library_id') {
       input.setAttribute('list', 'library-options');
       input.placeholder = 'First available library';
@@ -432,7 +435,9 @@ function values() {
   const data = Object.fromEntries(submitted);
   delete data.metric;
   data.metrics = submitted.getAll('metric');
-  if (form.elements.viewer_details) data.viewer_details = form.elements.viewer_details.checked;
+  for (const el of form.elements) {
+    if (el.type === 'checkbox' && (el.name === 'viewer_details' || el.name.startsWith('show_'))) data[el.name] = el.checked;
+  }
   data.allow_self_signed = form.elements.allow_self_signed.checked;
   if (editing) {
     data.id = editing.id;

@@ -70,6 +70,11 @@ OPTIONS = {
     'plex': [('viewer_details', 'Include viewer and device names')],
     'emporia_vue': [('device_id', 'Vue serial (optional)')],
     'emporia_evse': [('device_id', 'Charger serial (optional)')],
+    'unifi_protect_sensors': [('temp_unit', 'Temperature units'),
+                              ('show_temperature', 'Show temperature'), ('show_humidity', 'Show relative humidity'),
+                              ('show_light', 'Show ambient light'), ('show_battery', 'Show battery'),
+                              ('show_state', 'Show connection state'),
+                              ('sensor_names', 'Sensors to show (optional)')],
 }
 
 
@@ -820,36 +825,51 @@ def _sensor_battery(item):
 
 
 def unifi_protect_sensors(config, r):
+    # Readings default to shown (as in 2.6.8); a saved False hides that reading.
+    def shown(field):
+        return config.get(field, True) is not False
+
     def summarize(items):
         if not isinstance(items, list):
             raise ValueError('UniFi Protect did not return a sensor list. Check the console base URL and API key.')
-        environmental = [item for item in items if isinstance(item, dict) and _is_environmental(item)]
-        if not environmental:
+        candidates = [(item, str(item.get('name') or item.get('type') or item.get('mac') or item.get('id') or 'Sensor'))
+                      for item in items if isinstance(item, dict) and _is_environmental(item)]
+        if not candidates:
             raise ValueError(f'No USL environmental sensors found. Protect reported {len(items)} sensor(s); '
                              'adopt a USL-Environmental through a SuperLink gateway in UniFi Protect.')
+        wanted = {part.strip().lower() for part in str(config.get('sensor_names') or '').split(',') if part.strip()}
+        if wanted:
+            candidates = [(item, name) for item, name in candidates if name.lower() in wanted]
+            if not candidates:
+                raise ValueError(f"No sensors matched '{config.get('sensor_names')}'. "
+                                 'Check the sensor names in UniFi Protect, or leave the filter blank to show all.')
         rows, leaks, low = [], [], []
-        for item in sorted(environmental, key=lambda entry: str(entry.get('name') or entry.get('type') or '').lower()):
-            name = str(item.get('name') or item.get('type') or item.get('mac') or item.get('id') or 'Sensor')
+        for item, name in sorted(candidates, key=lambda pair: pair[1].lower()):
             stats = item.get('stats') or {}
             parts = [name]
             temperature = _sensor_number((stats.get('temperature') or {}).get('value'), -50, 130)
-            if temperature is not None:  # Protect reports Celsius; the card shows Fahrenheit.
-                parts.append(f'{temperature * 9 / 5 + 32:.1f}°F')
-            humidity = _sensor_number((stats.get('humidity') or {}).get('value'), 0, 100)
-            if humidity is not None:
-                parts.append(f'{humidity:g}% RH')
-            light = _sensor_number((stats.get('light') or {}).get('value'), 0, 1_000_000)
-            if light is not None:
-                parts.append(f'{light:g} lux')
+            if temperature is not None and shown('show_temperature'):
+                # Protect reports Celsius; display as configured (°F by default).
+                parts.append(f'{temperature * 9 / 5 + 32:.1f}°F' if config.get('temp_unit') != '°C'
+                             else f'{temperature:.1f}°C')
+            if shown('show_humidity'):
+                humidity = _sensor_number((stats.get('humidity') or {}).get('value'), 0, 100)
+                if humidity is not None:
+                    parts.append(f'{humidity:g}% RH')
+            if shown('show_light'):
+                light = _sensor_number((stats.get('light') or {}).get('value'), 0, 1_000_000)
+                if light is not None:
+                    parts.append(f'{light:g} lux')
             percentage, is_low = _sensor_battery(item)
             if is_low:
                 low.append(name)
-            if percentage is not None:
-                parts.append(f'{percentage:g}% battery' + (' (low)' if is_low else ''))
-            elif is_low:
-                parts.append('Battery low')
+            if shown('show_battery'):
+                if percentage is not None:
+                    parts.append(f'{percentage:g}% battery' + (' (low)' if is_low else ''))
+                elif is_low:
+                    parts.append('Battery low')
             state = item.get('state')
-            if state and state != 'CONNECTED':
+            if shown('show_state') and state and state != 'CONNECTED':
                 parts.append(str(state).replace('_', ' ').title())
             for field, label in (('leakDetectedAt', 'Internal leak'), ('externalLeakDetectedAt', 'External leak')):
                 if item.get(field):
@@ -858,7 +878,7 @@ def unifi_protect_sensors(config, r):
                     leaks.append(details(name, text))
                     parts.append(text)
             rows.append(details(*parts))
-        return {'count': len(environmental), 'sensors': rows, 'leaks': leaks, 'battery': low}
+        return {'count': len(candidates), 'sensors': rows, 'leaks': leaks, 'battery': low}
 
     r.source(('count', 'sensors', 'leaks', 'battery'),
              lambda: r.get('/proxy/protect/integration/v1/sensors'), summarize, probe=True)
