@@ -29,6 +29,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | Audiobookshelf | API token | Library item count, hours, storage, authors, recent titles and listening stats |
 | Immich | API key with permissions for the selected metrics | Counts, storage, jobs and usage |
 | UniFi | Local Network API key; optional local view-only account for WAN health | Devices, gateway health, connected clients and available WAN telemetry |
+| UniFi Protect Sensors | Local Protect Integration API key | All adopted USL-Environmental sensors: temperature (°F), relative humidity, ambient light, leak reports, battery and connection |
 | APC UPS | Reachable apcupsd NIS, e.g. `tcp://192.168.1.10:3551` | Power, charge, estimated runtime, load, voltage and event details |
 | Emporia Vue | Emporia account email and password | Whole-home power, circuit breakdown, monitor connection |
 | Emporia EV Charger | Emporia account email and password | Charger status, charge rate, current session, charging power |
@@ -39,6 +40,10 @@ Use **Manage → Edit → Show on card** to select fields. Existing cards withou
 ### UniFi WAN
 
 On your UDM Pro Max, use a local Network Integration key from **UniFi Network → Integrations**. Use the console's base URL. When one site and one gateway are found, the adapter selects them; otherwise enter the site and device IDs shown by the local Integration API. LabLoom checks gateway statistics and available WAN health about every four seconds while the dashboard is open. For classic WAN health, enter the local site slug (default `default`) and, if needed, a local view-only Network username and password. WAN rates require WAN-specific fields. WAN latency is read from per-uplink uptime statistics when the health endpoint no longer reports a top-level value, which newer Network releases do not. WAN packet loss comes from the console's aggregated dashboard data; firmware that does not serve that endpoint leaves the field Unavailable with the reason shown. Gateway sample age is based on the reported device heartbeat. Compare actual values against the Network console on your gateway. UDM Pro Max on Network 11.0.104 still needs hardware verification.
+
+### UniFi Protect Sensors (USL)
+
+USL-Environmental sensors are UniFi Protect / SuperLink devices, not UniFi Network devices, so this card uses the Protect Local Integration API (`/proxy/protect/integration/v1/sensors`) rather than the Network API used by the UniFi WAN card. Create a local Integration API key in Protect (or UniFi OS) → **Integrations** on the same gateway and use the console's base URL, exactly as for UniFi WAN. One card aggregates every adopted sensor that reports temperature, humidity and ambient light; other Protect sensor types are ignored. Temperatures arrive in Celsius and are shown in °F. Leak reports show when Protect last reported an internal or external leak, and low-battery sensors are listed separately. Readings are live only — no history is recorded. Use **Test connection** against your Protect version; this adapter has not yet been verified against a live console in this checkout.
 
 ### APC Smart-UPS
 

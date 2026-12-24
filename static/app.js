@@ -13,7 +13,7 @@ const defaults = {
   apcups: ['tcp', 3551], audiobookshelf: ['http', 13378], deluge: ['http', 8112],
   immich: ['http', 2283], jellyfin: ['http', 8096], lidarr: ['http', 8686], plex: ['http', 32400],
   qbittorrent: ['http', 8080], radarr: ['http', 7878], sabnzbd: ['http', 8080], seerr: ['http', 5055],
-  slskd: ['http', 5030], sonarr: ['http', 8989], unifi: ['https', 443]
+  slskd: ['http', 5030], sonarr: ['http', 8989], unifi: ['https', 443], unifi_protect_sensors: ['https', 443]
 };
 // Integrations that sign in to a cloud account instead of a service address.
 const cloudKinds = ['emporia_vue', 'emporia_evse'];
@@ -26,6 +26,7 @@ const BANNER_LABELS = [['cpu', 'CPU usage', '%'], ['ram', 'RAM used', 'GiB'], ['
 const PALETTE = ['#a8b3ff', '#5ee08a', '#ffd54a', '#ff8a65', '#4dd0e1', '#f06292', '#aed581', '#ba68c8', '#fff176', '#7986cb'];
 const helpText = {
   unraid: 'Reads CPU, RAM, and Intel graphics metrics from the Unraid host collector. Mount its output at /host-stats.',
+  unifi_protect_sensors: 'Reads USL-Environmental sensors adopted in UniFi Protect through a SuperLink gateway. Use a local Protect Integration API key.',
   emporia_vue: 'Reads whole-home power and circuit breakdown from the Emporia cloud with your Emporia account sign-in.',
   emporia_evse: 'Reads charger status and charging sessions from the Emporia cloud with your Emporia account sign-in.'
 };

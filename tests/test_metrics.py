@@ -299,6 +299,38 @@ class MetricsTests(unittest.TestCase):
         self.assertIsNone(metrics['WAN packet loss'])
         self.assertIn('does not serve WAN packet loss', notes['WAN packet loss'])
 
+    def test_unifi_protect_sensors_reports_environmental_readings(self):
+        metrics, _ = collect('unifi_protect_sensors', {
+            '/proxy/protect/integration/v1/sensors': [
+                {'name': 'Basement', 'type': 'USL-Environmental', 'state': 'CONNECTED',
+                 'featureFlags': {'temperature': {'channelCount': 1}, 'humidity': {'channelCount': 1},
+                                  'light': {'channelCount': 1}, 'waterLeak': {'channelCount': 1}},
+                 'stats': {'temperature': {'value': 22.5, 'status': 'neutral'}, 'humidity': {'value': 45.0, 'status': 'neutral'},
+                           'light': {'value': 120, 'status': 'neutral'}},
+                 'wirelessConnectionState': {'batteryStatus': {'percentage': 95, 'isLow': False}}},
+                {'name': 'Garage', 'type': 'USL-Environmental', 'state': 'DISCONNECTED',
+                 'featureFlags': {'temperature': {'channelCount': 1}, 'humidity': {'channelCount': 1}, 'light': {'channelCount': 1}},
+                 'stats': {'temperature': {'value': 10.0, 'status': 'neutral'}, 'humidity': {'value': None, 'status': 'unknown'},
+                           'light': {'value': 0, 'status': 'neutral'}},
+                 'batteryStatus': {'percentage': 8, 'isLow': True},
+                 'leakDetectedAt': '2026-01-01T00:00:00Z'},
+                {'name': 'Front door', 'type': 'USL-Entry', 'state': 'CONNECTED',
+                 'featureFlags': {'open': {'channelCount': 1}}, 'stats': {}, 'isOpened': False},
+            ]})
+        self.assertEqual(metrics['Environmental sensors'], 2)
+        self.assertEqual(metrics['Sensor readings'][0], 'Basement · 72.5°F · 45% RH · 120 lux · 95% battery')
+        self.assertIn('50.0°F', metrics['Sensor readings'][1])
+        self.assertIn('Disconnected', metrics['Sensor readings'][1])
+        self.assertIn('Internal leak reported', metrics['Sensor readings'][1])
+        self.assertEqual(metrics['Leak reports'][0].split(' · ')[0], 'Garage')
+        self.assertEqual(metrics['Low battery'], ['Garage'])
+
+    def test_unifi_protect_sensors_explains_missing_environmental(self):
+        with self.assertRaisesRegex(ValueError, 'No USL environmental sensors found'):
+            collect('unifi_protect_sensors', {
+                '/proxy/protect/integration/v1/sensors': [
+                    {'name': 'Front door', 'featureFlags': {'open': {'channelCount': 1}}, 'stats': {}}]})
+
     def test_unavailable_metrics_carry_the_reason(self):
         responses = {'/api/v0/application': {'server': {'isConnected': True}},
                      '/api/v0/transfers/uploads': ValueError('Access denied')}

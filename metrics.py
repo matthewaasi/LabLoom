@@ -46,6 +46,7 @@ SPEC = {
     'unifi': ('*down_rate:WAN download|*up_rate:WAN upload|*sample:Gateway sample|*offline:Offline devices|'
               'clients:Connected clients|uptime:Gateway uptime|cpu:Gateway CPU|memory:Gateway memory|updates:Device updates|'
               'latency:WAN latency|loss:WAN packet loss|failover:WAN failover state'),
+    'unifi_protect_sensors': ('*count:Environmental sensors|*sensors:Sensor readings|*leaks:Leak reports|*battery:Low battery'),
     'apcups': ('*power:Power|*battery:Battery|*runtime:Estimated runtime|*load:Load|voltage:Input voltage|'
                'on_battery:Time on battery|last_transfer:Last transfer reason|transfers:Transfers since daemon start|self_test:Last self-test'),
     'unraid': ('*cpu:CPU usage|*ram:RAM used|*ram_available:RAM available|*video:Intel iGPU Video|*render:Intel iGPU Render/3D|'
@@ -775,6 +776,94 @@ def unifi(config, r):
     r.source(('loss',), wan_activity, activity_summary)
 
 
+def _sensor_number(value, minimum, maximum):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) \
+        and minimum <= value <= maximum else None
+
+
+def _sensor_age(timestamp):
+    """Age of a Protect event timestamp as 'Xm ago', or None when it cannot be parsed."""
+    if not isinstance(timestamp, str) or not timestamp:
+        return None
+    try:
+        stamp = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    age = max(0, int((datetime.now(timezone.utc) - stamp).total_seconds()))
+    if age < 60:
+        return f'{age}s ago'
+    if age < 3600:
+        return f'{age // 60}m ago'
+    return f'{duration(age)} ago'
+
+
+def _is_environmental(item):
+    # USL-Environmental sensors report temperature, humidity and ambient light.
+    # Other Protect sensor types (door, motion, ...) do not, so capability
+    # flags — or, on older responses, the stats block — identify them.
+    flags = item.get('featureFlags') or {}
+    if flags:
+        return all(key in flags for key in ('temperature', 'humidity', 'light'))
+    stats = item.get('stats') or {}
+    return all(key in stats for key in ('temperature', 'humidity', 'light'))
+
+
+def _sensor_battery(item):
+    # Prefer the current wirelessConnectionState; batteryStatus is deprecated.
+    for source in (item.get('wirelessConnectionState') or {}, item):
+        battery = source.get('batteryStatus') or {}
+        if isinstance(battery, dict):
+            percentage = _sensor_number(battery.get('percentage'), 0, 100)
+            if percentage is not None or battery.get('isLow') is True:
+                return percentage, battery.get('isLow') is True
+    return None, False
+
+
+def unifi_protect_sensors(config, r):
+    def summarize(items):
+        if not isinstance(items, list):
+            raise ValueError('UniFi Protect did not return a sensor list. Check the console base URL and API key.')
+        environmental = [item for item in items if isinstance(item, dict) and _is_environmental(item)]
+        if not environmental:
+            raise ValueError(f'No USL environmental sensors found. Protect reported {len(items)} sensor(s); '
+                             'adopt a USL-Environmental through a SuperLink gateway in UniFi Protect.')
+        rows, leaks, low = [], [], []
+        for item in sorted(environmental, key=lambda entry: str(entry.get('name') or entry.get('type') or '').lower()):
+            name = str(item.get('name') or item.get('type') or item.get('mac') or item.get('id') or 'Sensor')
+            stats = item.get('stats') or {}
+            parts = [name]
+            temperature = _sensor_number((stats.get('temperature') or {}).get('value'), -50, 130)
+            if temperature is not None:  # Protect reports Celsius; the card shows Fahrenheit.
+                parts.append(f'{temperature * 9 / 5 + 32:.1f}°F')
+            humidity = _sensor_number((stats.get('humidity') or {}).get('value'), 0, 100)
+            if humidity is not None:
+                parts.append(f'{humidity:g}% RH')
+            light = _sensor_number((stats.get('light') or {}).get('value'), 0, 1_000_000)
+            if light is not None:
+                parts.append(f'{light:g} lux')
+            percentage, is_low = _sensor_battery(item)
+            if is_low:
+                low.append(name)
+            if percentage is not None:
+                parts.append(f'{percentage:g}% battery' + (' (low)' if is_low else ''))
+            elif is_low:
+                parts.append('Battery low')
+            state = item.get('state')
+            if state and state != 'CONNECTED':
+                parts.append(str(state).replace('_', ' ').title())
+            for field, label in (('leakDetectedAt', 'Internal leak'), ('externalLeakDetectedAt', 'External leak')):
+                if item.get(field):
+                    age = _sensor_age(item[field])
+                    text = f'{label} reported' + (f' {age}' if age else '')
+                    leaks.append(details(name, text))
+                    parts.append(text)
+            rows.append(details(*parts))
+        return {'count': len(environmental), 'sensors': rows, 'leaks': leaks, 'battery': low}
+
+    r.source(('count', 'sensors', 'leaks', 'battery'),
+             lambda: r.get('/proxy/protect/integration/v1/sensors'), summarize, probe=True)
+
+
 class EmporiaReader(Reader):
     """Reads the Emporia cloud with account sign-in tokens instead of a service URL."""
 
@@ -1076,6 +1165,7 @@ def unraid_host():
 
 READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
            'jellyfin': jellyfin, 'plex': plex, 'seerr': seerr, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi,
+           'unifi_protect_sensors': unifi_protect_sensors,
            'emporia_vue': emporia_vue, 'emporia_evse': emporia_evse}
 
 

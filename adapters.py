@@ -22,6 +22,7 @@ CATALOG = {
     'audiobookshelf': ('Audiobookshelf', 'Media', ['key']),
     'immich': ('Immich', 'Media', ['key']),
     'unifi': ('UniFi WAN', 'Infrastructure', ['key', 'site_id', 'device_id']),
+    'unifi_protect_sensors': ('UniFi Protect Sensors', 'Infrastructure', ['key']),
     'apcups': ('APC UPS', 'Infrastructure', []),
     'emporia_vue': ('Emporia Vue', 'Infrastructure', ['email', 'password']),
     'emporia_evse': ('Emporia EV Charger', 'Infrastructure', ['email', 'password']),
