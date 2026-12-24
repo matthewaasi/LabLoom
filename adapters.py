@@ -119,9 +119,16 @@ class Client:
                 raise ServiceError(response.status, 'The service rejected the credentials or denied access.')
             if response.status >= 300:
                 raise ServiceError(response.status, f'The service returned HTTP {response.status}. Check its base URL and API permissions.')
-            getheaders = getattr(response, 'getheaders', None)
-            cookies = getheaders('Set-Cookie') if callable(getheaders) else None
-            if not isinstance(cookies, (list, tuple)):
+            # http.client.HTTPResponse.getheaders() takes no argument and returns
+            # (name, value) pairs for every header; filter for Set-Cookie.
+            try:
+                header_pairs = response.getheaders()
+            except Exception:
+                header_pairs = None
+            if isinstance(header_pairs, (list, tuple)):
+                cookies = [value for name, value in header_pairs
+                           if isinstance(name, str) and name.lower() == 'set-cookie' and value]
+            else:
                 cookie = response.getheader('Set-Cookie')
                 cookies = [cookie] if cookie else []
             pairs = [cookie.split(';', 1)[0] for cookie in cookies if cookie]
