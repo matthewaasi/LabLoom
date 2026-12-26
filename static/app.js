@@ -114,13 +114,18 @@ function render() {
     [service.name, service.group, state.catalog[service.kind]?.[0] || ''].some(value => value.toLowerCase().includes(term)));
   const online = state.services.filter(service => service.snapshot?.status === 'online').length;
   const errors = state.services.filter(service => service.snapshot?.status === 'error').length;
-  $('#summary').textContent = state.services.length
-    ? [online + ' online', errors ? errors + ' need attention' : '', state.services.length + ' configured'].filter(Boolean).join(' · ')
-    : 'Your homelab at a glance';
+  const summary = $('#summary');
+  if (state.services.length) {
+    summary.innerHTML = `<span class="summary-ok">${online} online</span>${errors ? ` · <span class="summary-warn">${errors} need attention</span>` : ''} · ${state.services.length} configured`;
+  } else {
+    summary.textContent = 'Your homelab at a glance';
+  }
   const nodes = [];
   for (const group of new Set(matches.map(service => service.group))) {
     const section = element('section', undefined, 'group');
-    section.append(element('h2', group));
+    const heading = element('h2', undefined, 'group-title');
+    heading.append(element('span', '▾', 'group-chevron'), document.createTextNode(group.toUpperCase()), element('span', String(matches.filter(item => item.group === group).length), 'count'));
+    section.append(heading);
     const grid = element('div', undefined, 'grid');
     const siblings = matches.filter(item => item.group === group);
     siblings.forEach((service, index) => {
@@ -150,7 +155,9 @@ function render() {
     nodes.push(empty);
   }
   container.replaceChildren(...nodes);
-  $('#manage').textContent = state.manage ? 'Done' : 'Manage';
+  const manageButton = $('#manage');
+  if (manageButton.lastChild) manageButton.lastChild.textContent = state.manage ? ' Done' : ' Manage';
+  else manageButton.textContent = state.manage ? 'Done' : 'Manage';
   $('#page-title').textContent = state.manage ? 'Integrations' : 'Overview';
   if (state.manage) {
     const actions = element('div', undefined, 'manage-footer');
@@ -643,7 +650,7 @@ async function refresh(force = false) {
     unraidRamTotal = data.unraid_ram_total > 0 ? data.unraid_ram_total : null;
     pushUnraid(data.unraid_graphs);
     const emporiaReady = data.services.some(item => item.kind in EMPORIA_LABELS);
-    $('#tabs').hidden = !emporiaReady;
+    $('#tab-emporia').hidden = !emporiaReady;
     if (!emporiaReady && state.view === 'emporia') setView('overview');
     if (force || !unchanged) render();
     loadSeries(force).catch(() => {}); // series are best-effort; never break refresh
