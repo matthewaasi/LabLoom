@@ -38,7 +38,7 @@ import updates
 from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '3.0.5'
+VERSION = '3.0.6'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -799,6 +799,7 @@ class Handler(BaseHTTPRequestHandler):
                         CACHE.pop(record['id'], None)
                     return self.respond(200, {'ok': True, 'message': 'Device verified. Testing the connection again…'})
             except ValueError as error:
+                print(f'LabLoom EcoVacs verification failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
                 return self.respond(200, {'error': safe_message(record or {}, str(error))})
             except Exception:
                 print('LabLoom EcoVacs verification failed:', file=sys.stderr, flush=True)

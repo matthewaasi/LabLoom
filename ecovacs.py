@@ -680,7 +680,7 @@ def _run_verification(make_coro, what):
     into a RuntimeError.
     """
     last_error = None
-    for attempt in range(3):
+    for attempt in range(4):
         try:
             _run_once(make_coro())
             return
@@ -696,9 +696,9 @@ def _run_verification(make_coro, what):
                 raise EcoVacsError(f'EcoVacs could not complete {what} ({type(error).__name__}). '
                                    'Check the account email and password and try again.') from error
             last_error = error
-            if attempt < 2:
-                time.sleep(1 + attempt)
-    raise EcoVacsError(f'Could not reach EcoVacs while {what} ({type(last_error).__name__}). '
+            if attempt < 3:
+                time.sleep(2 ** attempt)
+    raise EcoVacsError(f'Could not reach EcoVacs while {what} ({type(last_error).__name__}: {last_error}). '
                        'Check the container network/DNS and try again.') from last_error
 
 
