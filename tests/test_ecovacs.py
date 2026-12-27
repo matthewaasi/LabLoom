@@ -231,7 +231,9 @@ class MapTests(unittest.TestCase):
         self.assertEqual(
             asyncio.run(session._map_svg()),
             '<svg viewBox="0 0 100 100">'
-            '<text class="ecovacs-room-label" x="1.0" y="-1.0">Kitchen</text></svg>')
+            '<g class="ecovacs-room-label" transform="translate(1.0 -1.0)">'
+            '<rect x="-16" y="-5" width="9" height="10" rx="1.5"/>'
+            '<text x="-4" y="0">Kitchen</text></g></svg>')
 
     def test_room_label_point_rotates_with_map(self):
         self.assertEqual(ecovacs._room_label_point('0,0;100,0;100,100;0,100', 90), (1.0, 1.0))
@@ -239,6 +241,12 @@ class MapTests(unittest.TestCase):
         self.assertEqual(ecovacs._room_label_point('0,0;100,0;100,100;0,100', 270), (-1.0, -1.0))
         self.assertIsNone(ecovacs._room_label_point(''))
         self.assertIsNone(ecovacs._room_label_point('not,a,polygon'))
+
+    def test_room_label_point_ignores_vertex_density(self):
+        # Extra points along the top edge must not drag the label off-centre.
+        self.assertEqual(
+            ecovacs._room_label_point('0,0;25,0;50,0;75,0;100,0;100,100;0,100'),
+            (1.0, -1.0))
 
     def test_add_room_labels_escapes_names_and_skips_nameless(self):
         svg = ecovacs._add_room_labels(
@@ -412,8 +420,8 @@ class MapOutlineFixTests(unittest.TestCase):
             values, _, _ = collect_metrics(config)
         self.assertIsNone(values['Robot state'])
         self.assertIsNone(values['Battery'])
-        self.assertEqual(values['Last clean'], '42 m²')
-        self.assertEqual(values['Totals'], '12 cleanings · 1000 m²')
+        self.assertEqual(values['Last clean'], '452 sq ft')
+        self.assertEqual(values['Totals'], '12 cleanings · 10,764 sq ft')
         self.assertEqual(values['Component lifespan'], ['Brush 54.0%'])
 
 

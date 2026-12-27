@@ -435,6 +435,11 @@ function ecovacsDuration(seconds) {
   return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+function ecovacsSqft(area) {
+  const value = Number(area);
+  return Number.isFinite(value) ? `${Math.round(value * 10.7639).toLocaleString('en-US')} sq ft` : null;
+}
+
 function ecovacsStat(label, value) {
   const tile = element('div');
   tile.append(element('dt', label), element('dd', value ?? 'Unavailable'));
@@ -481,12 +486,9 @@ function renderEcovacsPage(service, data) {
     ecovacsStat('Charge', Number.isFinite(stateData.battery) ? `${stateData.battery}%` : null),
     ecovacsStat('Station', stateData.station?.replaceAll('_', ' ') || null),
     ecovacsStat('Suction', stateData.suction?.replaceAll('_', ' ') || null),
-    ecovacsStat('Work mode', stateData.work_mode?.replaceAll('_', ' ') || null),
-    ecovacsStat('Water', Number.isFinite(stateData.water) ? String(stateData.water) : null),
-    ecovacsStat('Cleaned', [last.area != null ? `${last.area} m²` : null, ecovacsDuration(last.time)].filter(Boolean).join(' · ') || null),
+    ecovacsStat('Cleaned', [last.area != null ? ecovacsSqft(last.area) : null, ecovacsDuration(last.time)].filter(Boolean).join(' · ') || null),
     ecovacsStat('Totals', [totals.cleanings != null ? `${totals.cleanings} cleanings` : null,
-      totals.area != null ? `${totals.area} m²` : null, ecovacsDuration(totals.time)].filter(Boolean).join(' · ') || null),
-    ecovacsStat('Clean count', stateData.clean_count != null ? String(stateData.clean_count) : null),
+      totals.area != null ? ecovacsSqft(totals.area) : null, ecovacsDuration(totals.time)].filter(Boolean).join(' · ') || null),
     ecovacsStat('Error', stateData.error || 'None'));
   $('#ecovacs-stats').replaceChildren(stats);
   $('#ecovacs-controls').replaceChildren(ecovacsControls(service, {
@@ -514,12 +516,11 @@ async function loadEcovacsMap() {
   }
 }
 
-$('#ecovacs-refresh').onclick = () => { loadEcovacsPage(); loadEcovacsMap(); };
+$('#ecovacs-refresh').onclick = () => { loadEcovacsPage().then(() => loadEcovacsMap()); };
 $('#ecovacs-map-refresh').onclick = () => loadEcovacsMap();
 $('#ecovacs-device').onchange = event => {
   ecovacsPage.serviceId = event.target.value || null;
-  loadEcovacsPage();
-  loadEcovacsMap();
+  loadEcovacsPage().then(() => loadEcovacsMap());
 };
 
 function card(service) {
@@ -1178,8 +1179,8 @@ function setView(view) {
   render();
   if (view === 'emporia') loadEmporia();
   if (view === 'ecovacs') {
-    loadEcovacsPage();
-    loadEcovacsMap();
+    // Page first: its status refresh populates the room list the map labels use.
+    loadEcovacsPage().then(() => loadEcovacsMap());
     ecovacsPage.timer = setInterval(() => {
       if (state.view === 'ecovacs' && state.session) loadEcovacsPage();
     }, 20000);

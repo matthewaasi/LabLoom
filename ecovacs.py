@@ -236,8 +236,20 @@ def _room_label_point(coordinates, degrees=0):
             continue
     if not points:
         return None
-    x = sum(p[0] for p in points) / len(points)
-    y = sum(p[1] for p in points) / len(points)
+    # Area centroid (shoelace), not the vertex average: room polygons carry
+    # many points along one wall, which would drag a vertex average off-centre.
+    signed_area = 0.0
+    cx = cy = 0.0
+    for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+        cross = x1 * y2 - x2 * y1
+        signed_area += cross
+        cx += (x1 + x2) * cross
+        cy += (y1 + y2) * cross
+    if signed_area:
+        x, y = cx / (3 * signed_area), cy / (3 * signed_area)
+    else:
+        x = sum(p[0] for p in points) / len(points)
+        y = sum(p[1] for p in points) / len(points)
     if degrees == 90:
         return (y / 50, x / 50)
     if degrees == 180:
@@ -256,8 +268,9 @@ def _add_room_labels(svg, rooms, degrees=0):
         point = _room_label_point(room.get('coordinates', ''), degrees)
         if point and room.get('name'):
             labels.append(
-                f'<text class="ecovacs-room-label" x="{point[0]:.1f}" y="{point[1]:.1f}">'
-                f'{html.escape(str(room["name"]))}</text>')
+                f'<g class="ecovacs-room-label" transform="translate({point[0]:.1f} {point[1]:.1f})">'
+                f'<rect x="-16" y="-5" width="9" height="10" rx="1.5"/>'
+                f'<text x="-4" y="0">{html.escape(str(room["name"]))}</text></g>')
     if not labels:
         return svg
     cut = svg.rfind('</svg>')
@@ -482,8 +495,12 @@ class _Session:
         try:
             device_map.refresh()
             # Map data arrives over MQTT in response to refresh(); give the
-            # outline, positions, and trace a moment to land before rendering.
-            await asyncio.sleep(2)
+            # outline, positions, and trace a moment to land before rendering,
+            # stopping early once room data (for the labels) has arrived.
+            for _ in range(10):
+                if self.__dict__.get('rooms'):
+                    break
+                await asyncio.sleep(0.2)
             svg = _strip_svg_style(device_map.get_svg_map())
             # __dict__ lookup: self.rooms is also the method name, so getattr
             # would return the bound method on a session built without __init__.

@@ -115,6 +115,14 @@ def pct(value, factor=1):
     return f'{value * factor:.1f}%' if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
 
 
+def sqft(area):
+    try:
+        value = float(area)
+    except (TypeError, ValueError):
+        return None
+    return f'{round(value * 10.7639):,} sq ft' if math.isfinite(value) else None
+
+
 def rate(value):
     return traffic(value) if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
 
@@ -1221,7 +1229,7 @@ class EcoVacsReader:
             if not isinstance(entry, dict):
                 return None
             return details(
-                f"{entry['area']} m²" if entry.get('area') is not None else None,
+                sqft(entry.get('area')),
                 duration(numeric(entry.get('time'))),
                 entry.get('type') if isinstance(entry.get('type'), str) else None) or None
 
@@ -1231,7 +1239,7 @@ class EcoVacsReader:
                 return None
             return details(
                 f"{entry['cleanings']} cleanings" if entry.get('cleanings') is not None else None,
-                f"{entry['area']} m²" if entry.get('area') is not None else None,
+                sqft(entry.get('area')),
                 duration(numeric(entry.get('time')))) or None
 
         lifespan = [(name, percent) for name, percent in (state.get('lifespan') or {}).items()
