@@ -359,5 +359,27 @@ class MapOutlineFixTests(unittest.TestCase):
                       AlreadyFixed._handle_body_data_dict.__func__)
 
 
+    def test_collect_metrics_survives_oddly_typed_state(self):
+        # Robot payloads are not type-checked by deebot-client; a string
+        # time or a None state must degrade to Unavailable, never crash
+        # the snapshot into a generic "unexpected response".
+        state = {'state': None, 'battery': '87', 'station': None,
+                 'last_clean': {'area': '42', 'time': '1200', 'type': 3},
+                 'totals': {'cleanings': 12, 'area': 1000, 'time': '3600'},
+                 'lifespan': {'filter': '82', 'brush': 54.0}, 'error': None}
+        config = {'kind': 'ecovacs', 'email': 'you@example.com', 'password': 'secret', 'country': 'US',
+                  'metrics': ['state', 'battery', 'station', 'suction', 'work_mode', 'water',
+                              'last_clean', 'totals', 'lifespan', 'error', 'rooms']}
+        with patch('ecovacs.status', return_value=state), \
+             patch('ecovacs.device_info', return_value={'name': 'T90', 'class': 'twunby'}), \
+             patch('ecovacs.cached_rooms', return_value=[]):
+            values, _, _ = collect_metrics(config)
+        self.assertIsNone(values['Robot state'])
+        self.assertIsNone(values['Battery'])
+        self.assertEqual(values['Last clean'], '42 m²')
+        self.assertEqual(values['Totals'], '12 cleanings · 1000 m²')
+        self.assertEqual(values['Component lifespan'], ['Brush 54.0%'])
+
+
 if __name__ == '__main__':
     unittest.main()

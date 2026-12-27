@@ -30,6 +30,7 @@ import ssl
 import sys
 import tempfile
 import time
+import traceback
 
 import ecovacs
 import history
@@ -37,7 +38,7 @@ import updates
 from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '3.0.0'
+VERSION = '3.0.1'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -320,6 +321,10 @@ def snapshot(record, raw=None, runtime=None):
     except (OSError, TimeoutError):
         message = 'Could not reach the service. Check the host, port, and Docker network.'
     except Exception:
+        # Never swallow the cause silently: the card only shows a generic
+        # message, but the container log needs the real exception.
+        print(f'LabLoom snapshot failed for {record.get("kind", "?")}:', file=sys.stderr, flush=True)
+        traceback.print_exc()
         message = 'The service returned an unexpected response.'
     return {'status': 'error', 'error': safe_message(record, message), 'checked': time.time()}
 

@@ -362,8 +362,8 @@ class _Session:
             pass  # rooms are a convenience; status still counts as a success
 
     def status(self):
-        self.ensure_connected()
         try:
+            self.ensure_connected()
             self.run(self._refresh())
         except EcoVacsError:
             raise
@@ -372,11 +372,13 @@ class _Session:
         return dict(self.state)
 
     def rooms(self):
-        self.ensure_connected()
         try:
+            self.ensure_connected()
             self.run(self._refresh())
         except EcoVacsError:
             raise
+        except Exception as error:
+            raise EcoVacsError(f'Could not read EcoVacs rooms: {type(error).__name__}.') from error
         return list(self.rooms)
 
     async def _map_svg(self):
@@ -399,8 +401,8 @@ class _Session:
         the installed deebot-client does not accept; the page shows the room
         list instead of a broken map.
         """
-        self.ensure_connected()
         try:
+            self.ensure_connected()
             return self.run(self._map_svg())
         except EcoVacsError:
             raise
@@ -505,8 +507,8 @@ class _Session:
         raise EcoVacsError(f'Unknown EcoVacs action {action!r}.')
 
     def control(self, action, params=None):
-        self.ensure_connected()
         try:
+            self.ensure_connected()
             return self.run(self._control(action, params or {}))
         except EcoVacsError:
             raise
@@ -533,8 +535,8 @@ class _Session:
         return scenarios
 
     def scenarios(self):
-        self.ensure_connected()
         try:
+            self.ensure_connected()
             return self.run(self._scenarios())
         except EcoVacsError:
             raise

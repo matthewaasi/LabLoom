@@ -1207,32 +1207,54 @@ class EcoVacsReader:
         state = ecovacs.status(email, password, device_id, country)
         info = ecovacs.device_info(email, password, device_id, country)
         rooms = ecovacs.cached_rooms(email, password, device_id, country)
-        if 'battery' in state and isinstance(state['battery'], (int, float)):
+        if isinstance(state.get('battery'), (int, float)):
             self.raw['battery'] = state['battery']
+
+        def text(value):
+            return value.replace('_', ' ').title() if isinstance(value, str) and value else None
+
+        def numeric(value):
+            return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+        def clean_summary(key):
+            entry = state.get(key)
+            if not isinstance(entry, dict):
+                return None
+            return details(
+                f"{entry['area']} m²" if entry.get('area') is not None else None,
+                duration(numeric(entry.get('time'))),
+                entry.get('type') if isinstance(entry.get('type'), str) else None) or None
+
+        def total_summary():
+            entry = state.get('totals')
+            if not isinstance(entry, dict):
+                return None
+            return details(
+                f"{entry['cleanings']} cleanings" if entry.get('cleanings') is not None else None,
+                f"{entry['area']} m²" if entry.get('area') is not None else None,
+                duration(numeric(entry.get('time')))) or None
+
+        lifespan = [(name, percent) for name, percent in (state.get('lifespan') or {}).items()
+                    if isinstance(name, str) and isinstance(percent, (int, float))]
         self.values = {
-            'state': state.get('state', '').title() or None,
-            'battery': f"{state['battery']}%" if isinstance(state.get('battery'), (int, float)) else None,
-            'station': state.get('station', '').replace('_', ' ').title() or None,
-            'suction': state.get('suction', '').replace('_', ' ').title() or None,
-            'work_mode': state.get('work_mode', '').replace('_', ' ').title() or None,
-            'water': str(state['water']) if isinstance(state.get('water'), (int, float)) else None,
-            'last_clean': details(
-                f"{state['last_clean']['area']} m²" if isinstance(state.get('last_clean'), dict) and state['last_clean'].get('area') else None,
-                duration(state['last_clean']['time']) if isinstance(state.get('last_clean'), dict) else None,
-                state['last_clean'].get('type') if isinstance(state.get('last_clean'), dict) else None) or None,
-            'totals': details(
-                f"{state['totals']['cleanings']} cleanings" if isinstance(state.get('totals'), dict) and state['totals'].get('cleanings') is not None else None,
-                f"{state['totals']['area']} m²" if isinstance(state.get('totals'), dict) and state['totals'].get('area') else None,
-                duration(state['totals']['time']) if isinstance(state.get('totals'), dict) else None) or None,
+            'state': text(state.get('state')),
+            'battery': f"{state['battery']}%" if numeric(state.get('battery')) is not None else None,
+            'station': text(state.get('station')),
+            'suction': text(state.get('suction')),
+            'work_mode': text(state.get('work_mode')),
+            'water': str(numeric(state.get('water'))) if numeric(state.get('water')) is not None else None,
+            'last_clean': clean_summary('last_clean'),
+            'totals': total_summary(),
             'lifespan': [f'{name.replace("_", " ").title()} {percent}%' for name, percent in
-                         sorted((state.get('lifespan') or {}).items(), key=lambda item: item[1])[:6]] or None,
-            'error': state.get('error') or 'None',
-            'rooms': [f"{room['name']} ({room['id']})" for room in rooms] or None,
+                         sorted(lifespan, key=lambda item: item[1])[:6]] or None,
+            'error': state.get('error') if isinstance(state.get('error'), str) and state.get('error') else 'None',
+            'rooms': [f"{room['name']} ({room['id']})" for room in rooms
+                      if isinstance(room, dict) and 'name' in room and 'id' in room] or None,
         }
         self.options = {'rooms': rooms, 'device_name': info.get('name', ''),
                         'device_class': info.get('class', ''),
-                        'current_suction': state.get('suction', ''),
-                        'current_work_mode': state.get('work_mode', '')}
+                        'current_suction': state.get('suction') if isinstance(state.get('suction'), str) else '',
+                        'current_work_mode': state.get('work_mode') if isinstance(state.get('work_mode'), str) else ''}
 
 
 READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
