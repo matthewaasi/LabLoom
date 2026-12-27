@@ -26,12 +26,16 @@ CATALOG = {
     'apcups': ('APC UPS', 'Infrastructure', []),
     'emporia_vue': ('Emporia Vue', 'Infrastructure', ['email', 'password']),
     'emporia_evse': ('Emporia EV Charger', 'Infrastructure', ['email', 'password']),
+    'ecovacs': ('EcoVacs T90 Pro Omni', 'Infrastructure', ['email', 'password']),
     'unraid': ('Unraid Host', 'Infrastructure', []),
 }
 
 
 # Emporia integrations sign in with an account instead of a service address.
 EMPORIA = ('emporia_vue', 'emporia_evse')
+# EcoVacs likewise signs in to a cloud account and keeps a persistent MQTT
+# session; it is handled by ecovacs.py rather than a service URL.
+ECOVACS = ('ecovacs',)
 
 
 def traffic(value):

@@ -92,6 +92,26 @@ dl .metric-rows{grid-column:1/-1}
 dl .metric-unavailable dd{color:var(--muted);font-weight:400;font-size:.88rem}
 .card-actions,.manage-footer{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.8rem}
 .card-actions button{font-size:.83rem;padding:.32rem .55rem}
+.ecovacs-controls{margin-top:.8rem;border-top:1px solid var(--line);padding-top:.6rem}
+.ecovacs-controls p{color:var(--muted);font-size:.88rem;margin:.4rem 0}
+.ecovacs-room-form,.ecovacs-scenarios{margin-top:.6rem}
+.ecovacs-rooms{display:flex;flex-wrap:wrap;gap:.4rem 1rem;margin:.4rem 0}
+.ecovacs-rooms .check{margin:0}
+.ecovacs-controls select,.ecovacs-controls input[type=number]{width:auto}
+/* ---------- EcoVacs page: stats above, map dominant, controls right ---------- */
+.ecovacs-page{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:1rem;align-items:start}
+.ecovacs-map-wrap,.ecovacs-aside{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem;box-shadow:var(--shadow-sm)}
+.ecovacs-map-head{display:flex;justify-content:space-between;align-items:center;gap:.6rem;margin-bottom:.6rem}
+.ecovacs-map-head button{font-size:.83rem;padding:.32rem .55rem}
+#ecovacs-map{overflow:auto}
+#ecovacs-map svg{width:100%;height:auto;display:block}
+#ecovacs-map p{color:var(--muted)}
+.ecovacs-aside .ecovacs-controls{border-top:0;padding-top:0;margin-top:0}
+@media (max-width:900px){.ecovacs-page{grid-template-columns:1fr}}
+.update-banner{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.8rem 0;padding:.6rem .8rem;border:1px solid var(--line-strong);border-radius:8px;background:var(--chip)}
+.update-row{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.4rem 0}
+.update-row button{font-size:.83rem;padding:.32rem .55rem}
+.update-status-available,.update-status-out_of_range{font-weight:700}
 .manage-footer{margin-top:1.25rem}
 .spark{display:block;width:100%;height:26px;margin-top:.3rem;color:var(--accent)}
 .spark polyline{fill:none;stroke:currentColor;stroke-width:1.5;opacity:.85}

@@ -1,0 +1,363 @@
+"""EcoVacs T90 Pro Omni tests with mocked deebot-client and cloud session."""
+import asyncio
+import sys
+import types
+import unittest
+from unittest.mock import patch
+
+import ecovacs
+from metrics import collect_metrics
+from server import clean
+
+
+def fake_deebot_modules():
+    """Stub deebot_client enough for _Session._control to run offline."""
+    modules = {}
+
+    def module(name):
+        mod = types.ModuleType(name)
+        modules[name] = mod
+        sys.modules[name] = mod
+        return mod
+
+    class FakeCommand:
+        def __init__(self, *args, **kwargs):
+            self.args = args
+            self.kwargs = kwargs
+
+    class CustomCommand(FakeCommand):
+        pass
+
+    class Charge(FakeCommand):
+        pass
+
+    class SetFanSpeed(FakeCommand):
+        pass
+
+    class SetWorkMode(FakeCommand):
+        pass
+
+    class SetWaterInfo(FakeCommand):
+        pass
+
+    class SetCleanCount(FakeCommand):
+        pass
+
+    from enum import Enum
+
+    class Level(Enum):
+        QUIET = 'quiet'
+        NORMAL = 'normal'
+        MAX = 'max'
+        MAX_PLUS = 'max_plus'
+
+    class Mode(Enum):
+        VACUUM_AND_MOP = 'vacuum_and_mop'
+        VACUUM = 'vacuum'
+        MOP = 'mop'
+        MOP_AFTER_VACUUM = 'mop_after_vacuum'
+
+    for name in ('deebot_client', 'deebot_client.commands', 'deebot_client.commands.json',
+                 'deebot_client.commands.json.custom', 'deebot_client.commands.json.charge',
+                 'deebot_client.commands.json.clean_count', 'deebot_client.commands.json.fan_speed',
+                 'deebot_client.commands.json.water_info', 'deebot_client.commands.json.work_mode',
+                 'deebot_client.events'):
+        module(name)
+    sys.modules['deebot_client.commands.json.custom'].CustomCommand = CustomCommand
+    sys.modules['deebot_client.commands.json.charge'].Charge = Charge
+    sys.modules['deebot_client.commands.json.clean_count'].SetCleanCount = SetCleanCount
+    sys.modules['deebot_client.commands.json.fan_speed'].SetFanSpeed = SetFanSpeed
+    sys.modules['deebot_client.commands.json.water_info'].SetWaterInfo = SetWaterInfo
+    sys.modules['deebot_client.commands.json.work_mode'].SetWorkMode = SetWorkMode
+    sys.modules['deebot_client.events'].FanSpeedLevel = Level
+    sys.modules['deebot_client.events'].WorkMode = Mode
+    return modules
+
+
+class FakeDevice:
+    def __init__(self):
+        self.sent = []
+
+    async def execute_command(self, command):
+        self.sent.append(command)
+        return {'code': 0, 'msg': 'ok'}
+
+
+def run_control(device, action, params=None):
+    session = object.__new__(ecovacs._Session)
+    session._device = device
+    return asyncio.run(session._control(action, params or {}))
+
+
+class PayloadTests(unittest.TestCase):
+    def test_free_clean_uses_one_room_element_per_room_in_order(self):
+        self.assertEqual(ecovacs.build_free_clean(['6', '11', '8']), '1,6;1,11;1,8')
+
+    def test_free_clean_dedupes_and_rejects_bad_ids(self):
+        self.assertEqual(ecovacs.build_free_clean([6, '6', 3]), '1,6;1,3')
+        with self.assertRaises(ecovacs.EcoVacsError):
+            ecovacs.build_free_clean(['3 3'])
+        with self.assertRaises(ecovacs.EcoVacsError):
+            ecovacs.build_free_clean([])
+
+    def test_clean_v2_payloads_for_firmware_110x(self):
+        self.assertEqual(ecovacs.clean_v2_payload('start'),
+                         ('clean_V2', {'act': 'start', 'content': {'type': 'auto'}}))
+        self.assertEqual(ecovacs.clean_v2_payload('pause'),
+                         ('clean_V2', {'act': 'pause', 'content': {}}))
+        self.assertEqual(ecovacs.clean_v2_payload('stop_and_return'),
+                         ('clean_V2', {'act': 'stop_and_return'}))
+        self.assertEqual(ecovacs.rooms_payload(['2', '1']),
+                         ('clean_V2', {'act': 'start', 'content': {'type': 'freeClean', 'value': '1,2;1,1'}}))
+        self.assertEqual(ecovacs.qc_payload('5510'),
+                         ('clean_V2', {'act': 'start', 'content': {'type': 'qcClean', 'value': '5510'}}))
+        with self.assertRaises(ecovacs.EcoVacsError):
+            ecovacs.qc_payload('abc')
+
+    def test_check_response_accepts_ok_and_rejects_robot_codes(self):
+        self.assertEqual(ecovacs.check_response({'code': 0}, 'clean'), {'code': 0})
+        with self.assertRaises(ecovacs.EcoVacsError):
+            ecovacs.check_response({'code': 20003, 'msg': 'rcp not support'}, 'clean')
+
+
+class ControlTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(lambda: [sys.modules.pop(name, None) for name in fake_deebot_modules()])
+        fake_deebot_modules()
+
+    def test_stop_uses_stop_and_return(self):
+        device = FakeDevice()
+        self.assertIn('dock', run_control(device, 'stop'))
+        self.assertEqual(device.sent[0].args, ('clean_V2', {'act': 'stop_and_return'}))
+
+    def test_clean_rooms_sets_global_settings_before_dispatch(self):
+        device = FakeDevice()
+        run_control(device, 'clean_rooms',
+                    {'rooms': ['6', '8'], 'suction': 'quiet', 'work_mode': 'mop_after_vacuum',
+                     'water': 20, 'passes': 2})
+        self.assertEqual([type(command).__name__ for command in device.sent],
+                         ['SetFanSpeed', 'SetWorkMode', 'SetWaterInfo', 'SetCleanCount', 'CustomCommand'])
+        self.assertEqual(device.sent[-1].args,
+                         ('clean_V2', {'act': 'start', 'content': {'type': 'freeClean', 'value': '1,6;1,8'}}))
+
+    def test_clean_rooms_validates_before_sending_anything(self):
+        device = FakeDevice()
+        with self.assertRaises(ecovacs.EcoVacsError):
+            run_control(device, 'clean_rooms', {'rooms': ['6'], 'suction': 'loud'})
+        self.assertEqual(device.sent, [])
+
+    def test_station_action_uses_verified_type_values(self):
+        device = FakeDevice()
+        run_control(device, 'station', {'station': 'wash_mop'})
+        self.assertEqual(device.sent[0].args, ('stationAction', {'act': 1, 'type': 4}))
+
+
+class ServerCleanTests(unittest.TestCase):
+    def test_ecovacs_requires_credentials_and_blanks_url(self):
+        record = clean({'kind': 'ecovacs', 'email': 'you@example.com', 'password': 'secret'})
+        self.assertEqual(record['url'], '')
+        with self.assertRaises(ValueError):
+            clean({'kind': 'ecovacs', 'email': 'you@example.com'})
+
+    def test_ecovacs_country_must_be_two_letters_and_device_names_may_have_spaces(self):
+        record = clean({'kind': 'ecovacs', 'email': 'you@example.com', 'password': 'secret',
+                        'country': 'us', 'device_id': 'My T90'})
+        self.assertEqual(record['country'], 'US')
+        with self.assertRaises(ValueError):
+            clean({'kind': 'ecovacs', 'email': 'you@example.com', 'password': 'secret', 'country': 'USA'})
+
+
+class ReaderTests(unittest.TestCase):
+    def test_collect_metrics_maps_cached_event_state(self):
+        state = {'state': 'CLEANING', 'battery': 87, 'station': 'IDLE', 'suction': 'quiet',
+                 'work_mode': 'vacuum', 'water': 30,
+                 'last_clean': {'area': 42, 'time': 1200, 'type': 'auto'},
+                 'totals': {'area': 1000, 'time': 3600, 'cleanings': 12},
+                 'lifespan': {'filter': 82.0, 'brush': 54.0}, 'error': None}
+        config = {'kind': 'ecovacs', 'email': 'you@example.com', 'password': 'secret', 'country': 'US',
+                  'metrics': ['state', 'battery', 'station', 'suction', 'work_mode', 'water',
+                              'last_clean', 'totals', 'lifespan', 'error', 'rooms']}
+        with patch('ecovacs.status', return_value=state), \
+             patch('ecovacs.device_info', return_value={'name': 'T90', 'class': 'twunby'}), \
+             patch('ecovacs.cached_rooms', return_value=[{'id': 6, 'name': 'Kitchen'}]):
+            values, options, _ = collect_metrics(config)
+        self.assertEqual(values['Robot state'], 'Cleaning')
+        self.assertEqual(values['Battery'], '87%')
+        self.assertEqual(options['rooms'], [{'id': 6, 'name': 'Kitchen'}])
+        self.assertEqual(values['Component lifespan'], ['Brush 54.0%', 'Filter 82.0%'])
+
+
+class MapTests(unittest.TestCase):
+    def _session_with_map(self, svg):
+        class FakeMap:
+            def __init__(self):
+                self.refreshed = False
+
+            def refresh(self):
+                self.refreshed = True
+
+            def get_svg_map(self):
+                return svg
+
+        session = object.__new__(ecovacs._Session)
+        session._device = types.SimpleNamespace(map=FakeMap())
+        return session
+
+    def test_map_svg_refreshes_then_returns_svg(self):
+        session = self._session_with_map('<svg/>')
+        self.assertEqual(asyncio.run(session._map_svg()), '<svg/>')
+        self.assertTrue(session._device.map.refreshed)
+
+    def test_map_svg_none_is_a_valid_no_outline_result(self):
+        session = self._session_with_map(None)
+        self.assertIsNone(asyncio.run(session._map_svg()))
+
+    def test_map_svg_without_map_capability_raises(self):
+        session = object.__new__(ecovacs._Session)
+        session._device = types.SimpleNamespace(map=None)
+        with self.assertRaises(ecovacs.EcoVacsError):
+            asyncio.run(session._map_svg())
+
+    def test_page_combines_status_rooms_and_device(self):
+        class FakeSession:
+            rooms = [{'id': 6, 'name': 'Kitchen'}]
+            device_name = 'T90'
+            device_class = 'twunby'
+
+            def status(self):
+                return {'battery': 87, 'state': 'IDLE'}
+
+        with patch('ecovacs._session', return_value=FakeSession()):
+            result = ecovacs.page('you@example.com', 'secret')
+        self.assertEqual(result['state']['battery'], 87)
+        self.assertEqual(result['rooms'], [{'id': 6, 'name': 'Kitchen'}])
+        self.assertEqual(result['device'], {'name': 'T90', 'class': 'twunby'})
+
+
+def make_outline_modules():
+    """Stub the map message classes with the *unpatched* upstream behaviour."""
+    from enum import Enum
+
+    class HandlingState(Enum):
+        SUCCESS = 1
+        ANALYSE = 4
+
+    class HandlingResult:
+        def __init__(self, state):
+            self.state = state
+
+        @classmethod
+        def success(cls):
+            return cls(HandlingState.SUCCESS)
+
+        @classmethod
+        def analyse(cls):
+            return cls(HandlingState.ANALYSE)
+
+    class MapInfoEvent:
+        def __init__(self, map_id, info):
+            self.map_id = map_id
+            self.info = info
+
+    class OnMapInfoV2:
+        @classmethod
+        def _handle_body_data_dict(cls, event_bus, data):
+            if data.get('outlineVer') == '0':
+                return HandlingResult.success()
+            if data.get('outlineVer') != '1':
+                return HandlingResult.analyse()
+            event_bus.notify(MapInfoEvent(map_id=data['mid'], info=data['info']))
+            return HandlingResult.success()
+
+    modules = {}
+    for name in ('deebot_client', 'deebot_client.events', 'deebot_client.events.map',
+                 'deebot_client.message', 'deebot_client.messages', 'deebot_client.messages.json',
+                 'deebot_client.messages.json.map'):
+        mod = types.ModuleType(name)
+        modules[name] = mod
+        sys.modules[name] = mod
+    sys.modules['deebot_client.message'].HandlingResult = HandlingResult
+    sys.modules['deebot_client.message'].HandlingState = HandlingState
+    sys.modules['deebot_client.events.map'].MapInfoEvent = MapInfoEvent
+    sys.modules['deebot_client.messages.json.map'].OnMapInfoV2 = OnMapInfoV2
+    return OnMapInfoV2, HandlingState
+
+
+class FakeBus:
+    def __init__(self):
+        self.events = []
+
+    def notify(self, event):
+        self.events.append(event)
+
+
+class MapOutlineFixTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = ecovacs._MAP_OUTLINE_PATCHED
+        ecovacs._MAP_OUTLINE_PATCHED = False
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        ecovacs._MAP_OUTLINE_PATCHED = self._saved
+        for name in list(sys.modules):
+            if name.startswith('deebot_client'):
+                del sys.modules[name]
+
+    def _handle(self, version):
+        from deebot_client.messages.json.map import OnMapInfoV2
+        bus = FakeBus()
+        data = {'mid': '123', 'info': 'INFO', 'outlineVer': version}
+        return OnMapInfoV2._handle_body_data_dict(bus, data), bus
+
+    def test_unpatched_library_rejects_outline_ver_2(self):
+        _, state = make_outline_modules()
+        result, bus = self._handle('2')
+        self.assertEqual(result.state, state.ANALYSE)
+        self.assertEqual(bus.events, [])
+
+    def test_patch_accepts_1_and_2_and_keeps_0_and_3_behaviour(self):
+        _, state = make_outline_modules()
+        self.assertTrue(ecovacs.apply_map_outline_fix())
+        for version in ('1', '2'):
+            result, bus = self._handle(version)
+            self.assertEqual(result.state, state.SUCCESS)
+            self.assertEqual([(event.map_id, event.info) for event in bus.events], [('123', 'INFO')])
+        result, bus = self._handle('0')
+        self.assertEqual(result.state, state.SUCCESS)
+        self.assertEqual(bus.events, [])
+        result, bus = self._handle('3')
+        self.assertEqual(result.state, state.ANALYSE)
+        self.assertEqual(bus.events, [])
+
+    def test_patch_is_idempotent(self):
+        make_outline_modules()
+        self.assertTrue(ecovacs.apply_map_outline_fix())
+        from deebot_client.messages.json.map import OnMapInfoV2
+        first = OnMapInfoV2._handle_body_data_dict.__func__
+        self.assertTrue(ecovacs.apply_map_outline_fix())
+        self.assertIs(OnMapInfoV2._handle_body_data_dict.__func__, first)
+
+    def test_patch_is_a_no_op_when_upstream_already_accepts_2(self):
+        # A handler whose source already contains the ("1", "2") tuple must
+        # not be replaced.
+        class AlreadyFixed:
+            @classmethod
+            def _handle_body_data_dict(cls, event_bus, data):
+                if data.get('outlineVer') not in ('1', '2'):
+                    return None
+                return None
+
+        for name in ('deebot_client', 'deebot_client.events', 'deebot_client.events.map',
+                     'deebot_client.message', 'deebot_client.messages', 'deebot_client.messages.json',
+                     'deebot_client.messages.json.map'):
+            sys.modules[name] = types.ModuleType(name)
+        sys.modules['deebot_client.events.map'].MapInfoEvent = object
+        sys.modules['deebot_client.message'].HandlingResult = object
+        sys.modules['deebot_client.messages.json.map'].OnMapInfoV2 = AlreadyFixed
+        self.assertTrue(ecovacs.apply_map_outline_fix())
+        self.assertIs(sys.modules['deebot_client.messages.json.map'].OnMapInfoV2._handle_body_data_dict.__func__,
+                      AlreadyFixed._handle_body_data_dict.__func__)
+
+
+if __name__ == '__main__':
+    unittest.main()

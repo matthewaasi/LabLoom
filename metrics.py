@@ -11,8 +11,9 @@ from time import time, monotonic
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree
 
+import ecovacs
 import emporia
-from adapters import EMPORIA, Client, ServiceError, apcups, traffic
+from adapters import ECOVACS, EMPORIA, Client, ServiceError, apcups, traffic
 
 
 # Stable identifiers are persisted. A leading asterisk marks a default.
@@ -53,6 +54,8 @@ SPEC = {
                'ram_total:RAM total|copy:Intel iGPU Copy|enhance:Intel iGPU Video Enhance|system_age:CPU / RAM sample age|gpu_age:iGPU sample age'),
     'emporia_vue': ('*power:Whole-home power|*circuits:Circuit breakdown|*connection:Monitor connection'),
     'emporia_evse': ('*status:Charger status|*rate:Charge rate|*session:Current session|*power:Charging power'),
+    'ecovacs': ('*state:Robot state|*battery:Battery|*station:Station|*suction:Suction|*work_mode:Work mode|'
+                'water:Water level|last_clean:Last clean|totals:Totals|lifespan:Component lifespan|error:Error|rooms:Rooms'),
 }
 METRICS = {
     kind: [{'id': ident.lstrip('*'), 'label': label, 'default': ident.startswith('*')}
@@ -70,6 +73,7 @@ OPTIONS = {
     'plex': [('viewer_details', 'Include viewer and device names')],
     'emporia_vue': [('device_id', 'Vue serial (optional)')],
     'emporia_evse': [('device_id', 'Charger serial (optional)')],
+    'ecovacs': [('device_id', 'Device name or ID (optional)'), ('country', 'Country code (default US)')],
     'unifi_protect_sensors': [('temp_unit', 'Temperature units'),
                               ('show_temperature', 'Show temperature'), ('show_humidity', 'Show relative humidity'),
                               ('show_light', 'Show ambient light'), ('show_battery', 'Show battery'),
@@ -1183,6 +1187,54 @@ def unraid_host():
     return values
 
 
+class EcoVacsReader:
+    """Reads the EcoVacs cloud through the persistent session in ecovacs.py.
+
+    Unlike the HTTP readers there is no per-poll connection to open or close:
+    status refreshes reuse the account's single MQTT session.
+    """
+
+    def __init__(self, config):
+        self.config = config
+        self.ids = set(selected(config))
+        self.values = {}
+        self.raw = {}
+        self.options = {}
+        self.notes = {}
+
+    def collect(self):
+        email, password, device_id, country = ecovacs.for_record(self.config)
+        state = ecovacs.status(email, password, device_id, country)
+        info = ecovacs.device_info(email, password, device_id, country)
+        rooms = ecovacs.cached_rooms(email, password, device_id, country)
+        if 'battery' in state and isinstance(state['battery'], (int, float)):
+            self.raw['battery'] = state['battery']
+        self.values = {
+            'state': state.get('state', '').title() or None,
+            'battery': f"{state['battery']}%" if isinstance(state.get('battery'), (int, float)) else None,
+            'station': state.get('station', '').replace('_', ' ').title() or None,
+            'suction': state.get('suction', '').replace('_', ' ').title() or None,
+            'work_mode': state.get('work_mode', '').replace('_', ' ').title() or None,
+            'water': str(state['water']) if isinstance(state.get('water'), (int, float)) else None,
+            'last_clean': details(
+                f"{state['last_clean']['area']} m²" if isinstance(state.get('last_clean'), dict) and state['last_clean'].get('area') else None,
+                duration(state['last_clean']['time']) if isinstance(state.get('last_clean'), dict) else None,
+                state['last_clean'].get('type') if isinstance(state.get('last_clean'), dict) else None) or None,
+            'totals': details(
+                f"{state['totals']['cleanings']} cleanings" if isinstance(state.get('totals'), dict) and state['totals'].get('cleanings') is not None else None,
+                f"{state['totals']['area']} m²" if isinstance(state.get('totals'), dict) and state['totals'].get('area') else None,
+                duration(state['totals']['time']) if isinstance(state.get('totals'), dict) else None) or None,
+            'lifespan': [f'{name.replace("_", " ").title()} {percent}%' for name, percent in
+                         sorted((state.get('lifespan') or {}).items(), key=lambda item: item[1])[:6]] or None,
+            'error': state.get('error') or 'None',
+            'rooms': [f"{room['name']} ({room['id']})" for room in rooms] or None,
+        }
+        self.options = {'rooms': rooms, 'device_name': info.get('name', ''),
+                        'device_class': info.get('class', ''),
+                        'current_suction': state.get('suction', ''),
+                        'current_work_mode': state.get('work_mode', '')}
+
+
 READERS = {'radarr': arr, 'sonarr': arr, 'lidarr': arr, 'slskd': slskd, 'qbittorrent': qbittorrent, 'deluge': deluge, 'sabnzbd': sabnzbd,
            'jellyfin': jellyfin, 'plex': plex, 'seerr': seerr, 'audiobookshelf': audiobookshelf, 'immich': immich, 'unifi': unifi,
            'unifi_protect_sensors': unifi_protect_sensors,
@@ -1201,6 +1253,14 @@ def collect_metrics(config, raw=None, runtime=None):
         values = ups(config)
     elif kind == 'unraid':
         values = unraid_host()
+    elif kind in ECOVACS:
+        reader = EcoVacsReader(config)
+        reader.collect()
+        values = reader.values
+        if raw is not None:
+            raw.update(reader.raw)
+        options = reader.options
+        reasons = reader.notes
     else:
         reader = EmporiaReader(config) if kind in EMPORIA else Reader(config)
         if runtime is not None:

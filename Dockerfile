@@ -1,4 +1,5 @@
-FROM python:3.13.9-slim
+# deebot-client 18.x requires Python >= 3.14, so the base image is 3.14.
+FROM python:3.14-slim
 LABEL org.opencontainers.image.source="https://github.com/matthewaasi/LabLoom"
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

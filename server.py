@@ -31,11 +31,13 @@ import sys
 import tempfile
 import time
 
+import ecovacs
 import history
-from adapters import CATALOG, EMPORIA
+import updates
+from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '2.7.0'
+VERSION = '3.0.0'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -189,7 +191,7 @@ def clean(data, old=None):
     url = str(data.get('url', '')).strip().rstrip('/')
     parsed = urlsplit(url)
     schemes = ('tcp',) if kind == 'apcups' else ('http', 'https')
-    if kind == 'unraid' or kind in EMPORIA:
+    if kind == 'unraid' or kind in EMPORIA or kind in ECOVACS:
         url = ''
     elif parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('Enter a base URL using ' + ' or '.join(schemes) + ' without embedded credentials.')
@@ -257,8 +259,17 @@ def clean(data, old=None):
         raise ValueError('Enter an API key or token.')
     if kind in EMPORIA and (not record['email'] or not record['password']):
         raise ValueError('Enter the email and password for your Emporia account.')
+    if kind in ECOVACS:
+        if not record['email'] or not record['password']:
+            raise ValueError('Enter the email and password for your EcoVacs account.')
+        country = record.get('country', '').strip().upper()
+        if country and not re.fullmatch(r'[A-Z]{2}', country):
+            raise ValueError('Enter a two-letter country code, such as US.')
+        record['country'] = country
     for field in ('site_id', 'device_id'):
-        if record.get(field) and not re.fullmatch(r'[a-zA-Z0-9-]{1,80}', record[field]):
+        # EcoVacs device selection accepts a friendly device name, which may
+        # contain spaces, so only the other kinds get the strict ID shape.
+        if record.get(field) and kind not in ECOVACS and not re.fullmatch(r'[a-zA-Z0-9-]{1,80}', record[field]):
             raise ValueError('Enter a valid UniFi ID.' if kind == 'unifi' else 'Enter a valid device serial.')
     return record
 
@@ -348,6 +359,30 @@ def service_view(record):
     return {field: value for field, value in record.items() if field not in SECRET_FIELDS} | {
         'snapshot': CACHE.get(record['id'], {'status': 'pending'})
     }
+
+
+def has_ecovacs():
+    """True when an EcoVacs integration is configured (caller may hold LOCK)."""
+    return any(isinstance(item, dict) and item.get('kind') in ECOVACS for item in STATE.get('services', []))
+
+
+def dismissed_updates():
+    value = STATE.get('dismissed_updates')
+    return {str(name): str(version) for name, version in value.items()
+            if isinstance(name, str) and isinstance(version, str)} if isinstance(value, dict) else {}
+
+
+def updates_payload(force=False):
+    """Dependency-update status, gated on an EcoVacs integration existing."""
+    if not has_ecovacs():
+        return {'enabled': False, 'packages': [], 'visible': [], 'has_update': False,
+                'checked_at': None, 'error': None, 'dismissed': {}}
+    result = updates.check(force=force)
+    dismissed = dismissed_updates()
+    visible = updates.visible_updates(result['packages'], dismissed)
+    return {'enabled': True, 'packages': result['packages'], 'visible': visible,
+            'has_update': bool(visible), 'checked_at': result['checked_at'],
+            'error': result['error'], 'dismissed': dismissed}
 
 
 SWEEP_EVERY = 60
@@ -641,6 +676,26 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.respond(200, {'error': str(error)})
             return self.respond(200, payload)
+        if path == '/api/updates':
+            return self.respond(200, updates_payload())
+        if path in ('/api/ecovacs/rooms', '/api/ecovacs/scenarios', '/api/ecovacs/page', '/api/ecovacs/map'):
+            params = parse_qs(urlsplit(self.path).query)
+            with LOCK:
+                record = next((item for item in STATE['services'] if item['id'] == (params.get('id') or [''])[0]), None)
+            if not record or record['kind'] not in ECOVACS:
+                return self.respond(404, {'error': 'EcoVacs integration not found.'})
+            try:
+                if path == '/api/ecovacs/rooms':
+                    return self.respond(200, {'rooms': ecovacs.rooms(*ecovacs.for_record(record))})
+                if path == '/api/ecovacs/page':
+                    return self.respond(200, ecovacs.page(*ecovacs.for_record(record)))
+                if path == '/api/ecovacs/map':
+                    return self.respond(200, {'svg': ecovacs.map_svg(*ecovacs.for_record(record))})
+                return self.respond(200, {'scenarios': ecovacs.scenarios(*ecovacs.for_record(record))})
+            except ValueError as error:
+                return self.respond(200, {'error': safe_message(record, str(error))})
+            except Exception:
+                return self.respond(200, {'error': 'The robot did not answer. Try again shortly.'})
         self.respond(404, {'error': 'Page not found.'})
 
     def authenticated(self):
@@ -701,6 +756,40 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {'ok': True})
         if not self.authenticated():
             return self.respond(401, {'error': 'Sign in to continue.'})
+        if path == '/api/ecovacs/action':
+            with LOCK:
+                record = next((item for item in STATE['services'] if item['id'] == data.get('id')), None)
+            if not record or record['kind'] not in ECOVACS:
+                return self.respond(404, {'error': 'EcoVacs integration not found.'})
+            if not isinstance(data.get('action'), str) or not data['action']:
+                return self.respond(400, {'error': 'Choose an EcoVacs action.'})
+            params = {key: value for key, value in data.items() if key not in ('id', 'action')}
+            try:
+                message = ecovacs.control(*ecovacs.for_record(record), action=data['action'], params=params)
+            except ValueError as error:
+                return self.respond(200, {'error': safe_message(record, str(error))})
+            except Exception:
+                return self.respond(200, {'error': 'The robot did not answer the command. Try again shortly.'})
+            CACHE.pop(record['id'], None)
+            return self.respond(200, {'ok': True, 'message': message})
+        if path == '/api/updates/check':
+            if not has_ecovacs():
+                return self.respond(200, {'enabled': False, 'packages': [], 'visible': [], 'has_update': False})
+            return self.respond(200, updates_payload(force=True))
+        if path == '/api/updates/dismiss':
+            if not has_ecovacs():
+                return self.respond(404, {'error': 'Dependency updates are only shown with an EcoVacs integration.'})
+            incoming = {}
+            if isinstance(data.get('dismissed'), dict):
+                incoming = {str(name)[:80]: str(version)[:40] for name, version in data['dismissed'].items()
+                            if isinstance(name, str) and isinstance(version, str) and name and version}
+            if isinstance(data.get('name'), str) and isinstance(data.get('latest'), str):
+                incoming[data['name'][:80]] = data['latest'][:40]
+            if not incoming:
+                return self.respond(400, {'error': 'Choose a package and version to dismiss.'})
+            with LOCK:
+                save({'dismissed_updates': dismissed_updates() | incoming})
+            return self.respond(200, updates_payload())
         if path == '/api/settings':
             intervals = clean_poll_intervals(data.get('poll_intervals'))
             changes = {'poll_intervals': intervals}

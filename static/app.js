@@ -5,7 +5,7 @@ const element = (tag, text, className) => {
   if (className) node.className = className;
   return node;
 };
-const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: {}, sessionEpoch: 0, view: 'overview' };
+const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: {}, sessionEpoch: 0, view: 'overview', updates: null };
 const editor = $('#editor');
 const form = $('#integration-form');
 const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -16,7 +16,7 @@ const defaults = {
   slskd: ['http', 5030], sonarr: ['http', 8989], unifi: ['https', 443], unifi_protect_sensors: ['https', 443]
 };
 // Integrations that sign in to a cloud account instead of a service address.
-const cloudKinds = ['emporia_vue', 'emporia_evse'];
+const cloudKinds = ['emporia_vue', 'emporia_evse', 'ecovacs'];
 const EMPORIA_LABELS = {emporia_vue: 'Emporia Vue', emporia_evse: 'Emporia EV Charger'};
 // Every plottable Unraid Host card metric can ride the banner; '%' graphs keep a fixed
 // 0–100 scale while 'GiB' graphs scale against the host's total memory.
@@ -28,7 +28,8 @@ const helpText = {
   unraid: 'Reads CPU, RAM, and Intel graphics metrics from the Unraid host collector. Mount its output at /host-stats.',
   unifi_protect_sensors: 'Reads USL-Environmental sensors adopted in UniFi Protect through a SuperLink gateway. Use a local Protect Integration API key.',
   emporia_vue: 'Reads whole-home power and circuit breakdown from the Emporia cloud with your Emporia account sign-in.',
-  emporia_evse: 'Reads charger status and charging sessions from the Emporia cloud with your Emporia account sign-in.'
+  emporia_evse: 'Reads charger status and charging sessions from the Emporia cloud with your Emporia account sign-in.',
+  ecovacs: 'DEEBOT T90 Pro Omni (firmware 1.10x) through the Ecovacs cloud. One persistent session per account; controls use clean_V2. Credentials are stored like Emporia account credentials.'
 };
 
 function suggestedAddress(kind) {
@@ -235,6 +236,232 @@ function attention(service) {
   return typeof value === 'number' && value > 0;
 }
 
+const ECOVACS_SUCTIONS = ['quiet', 'normal', 'max', 'max_plus'];
+const ECOVACS_WORK_MODES = ['vacuum_and_mop', 'vacuum', 'mop', 'mop_after_vacuum'];
+const ecovacsScenarios = {};
+
+async function ecovacsAction(service, action, extra = {}) {
+  try {
+    const result = await api('ecovacs/action', {id: service.id, action, ...extra});
+    if (result.error) throw new Error(result.error);
+    $('#notice').textContent = result.message || 'Done.';
+    await refresh(true);
+    if (state.view === 'ecovacs') loadEcovacsPage().catch(() => {});
+  } catch (error) {
+    $('#notice').textContent = error.message;
+  }
+}
+
+function ecovacsSelect(name, values, current) {
+  const select = element('select');
+  select.name = name;
+  for (const value of values) {
+    const option = element('option', value.replaceAll('_', ' '));
+    option.value = value;
+    select.append(option);
+  }
+  if (current && values.includes(current)) select.value = current;
+  return select;
+}
+
+function ecovacsNumber(name, min, max, placeholder) {
+  const input = element('input');
+  input.name = name;
+  input.type = 'number';
+  input.min = String(min);
+  input.max = String(max);
+  input.placeholder = placeholder;
+  return input;
+}
+
+async function loadEcovacsScenarios(service, container) {
+  container.replaceChildren(element('p', 'Loading saved app scenarios…'));
+  try {
+    const result = await api('ecovacs/scenarios?id=' + encodeURIComponent(service.id));
+    if (result.error) throw new Error(result.error);
+    ecovacsScenarios[service.id] = result.scenarios || [];
+  } catch (error) {
+    container.replaceChildren(element('p', error.message));
+    return;
+  }
+  renderEcovacsScenarios(service, container);
+}
+
+function renderEcovacsScenarios(service, container) {
+  const scenarios = ecovacsScenarios[service.id] || [];
+  container.replaceChildren(...(scenarios.length
+    ? scenarios.map(scenario => button('Run: ' + scenario.name, () => ecovacsAction(service, 'scenario', {qcid: scenario.qcid})))
+    : [element('p', 'No saved app scenarios found.')]));
+}
+
+function ecovacsControls(service, result) {
+  const panel = element('div', undefined, 'ecovacs-controls');
+  if (result.status !== 'online') {
+    panel.append(element('p', 'Controls appear once the robot answers. Use Test connection in Manage.'));
+    return panel;
+  }
+  const quick = element('div', undefined, 'card-actions');
+  quick.append(
+    button('Start full clean', () => ecovacsAction(service, 'start')),
+    button('Pause', () => ecovacsAction(service, 'pause')),
+    button('Resume', () => ecovacsAction(service, 'resume')),
+    button('Stop & dock', () => ecovacsAction(service, 'stop')),
+    button('Dock', () => ecovacsAction(service, 'dock')));
+  panel.append(quick);
+
+  const rooms = result.options?.rooms || [];
+  const roomForm = element('div', undefined, 'ecovacs-room-form');
+  roomForm.append(element('strong', 'Clean selected rooms'));
+  if (!rooms.length) {
+    roomForm.append(element('p', 'No rooms reported yet. The room list fills in after a successful status check.'));
+  } else {
+    const checks = element('div', undefined, 'ecovacs-rooms');
+    checks.append(...rooms.map(room => {
+      const label = element('label', undefined, 'check');
+      const input = element('input');
+      input.type = 'checkbox';
+      input.value = String(room.id);
+      label.append(input, document.createTextNode(`${room.name} (${room.id})`));
+      return label;
+    }));
+    roomForm.append(checks);
+  }
+  const suction = ecovacsSelect('suction', ECOVACS_SUCTIONS, result.options?.current_suction);
+  const workMode = ecovacsSelect('work_mode', ECOVACS_WORK_MODES, result.options?.current_work_mode);
+  const water = ecovacsNumber('water', 0, 50, 'Water (0–50)');
+  const passes = ecovacsNumber('passes', 1, 3, 'Passes (1–3)');
+  const settings = element('div', undefined, 'card-actions');
+  settings.append(suction, workMode, water, passes,
+    button('Clean selected rooms', () => {
+      const selected = [...roomForm.querySelectorAll('.ecovacs-rooms input:checked')].map(input => input.value);
+      if (!selected.length) {
+        $('#notice').textContent = 'Choose at least one room first.';
+        return;
+      }
+      ecovacsAction(service, 'clean_rooms', {rooms: selected, suction: suction.value, work_mode: workMode.value,
+        ...(water.value ? {water: Number(water.value)} : {}), ...(passes.value ? {passes: Number(passes.value)} : {})});
+    }));
+  roomForm.append(settings);
+  panel.append(roomForm);
+
+  const station = element('div', undefined, 'card-actions');
+  station.append(
+    button('Empty dustbin', () => ecovacsAction(service, 'station', {station: 'empty'})),
+    button('Wash mop', () => ecovacsAction(service, 'station', {station: 'wash_mop'})),
+    button('Dry mop', () => ecovacsAction(service, 'station', {station: 'dry_mop'})));
+  panel.append(station);
+
+  const scenarioBox = element('div', undefined, 'ecovacs-scenarios');
+  scenarioBox.append(element('strong', 'Saved app scenarios'));
+  const scenarioList = element('div', undefined, 'card-actions');
+  if (ecovacsScenarios[service.id]) renderEcovacsScenarios(service, scenarioList);
+  else scenarioList.append(button('Load app scenarios', () => loadEcovacsScenarios(service, scenarioList)));
+  scenarioBox.append(scenarioList);
+  panel.append(scenarioBox);
+  return panel;
+}
+
+const ecovacsPage = {serviceId: null, timer: null, request: 0};
+
+function ecovacsService() {
+  const list = state.services.filter(item => item.kind === 'ecovacs');
+  return list.find(item => item.id === ecovacsPage.serviceId) || list[0] || null;
+}
+
+function ecovacsDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+function ecovacsStat(label, value) {
+  const tile = element('div');
+  tile.append(element('dd', value ?? 'Unavailable'), element('dt', label));
+  return tile;
+}
+
+async function loadEcovacsPage() {
+  const service = ecovacsService();
+  if (!service || state.view !== 'ecovacs' || !state.session) return;
+  const field = $('#ecovacs-device-field');
+  const select = $('#ecovacs-device');
+  const list = state.services.filter(item => item.kind === 'ecovacs');
+  field.hidden = list.length < 2;
+  select.replaceChildren(...list.map(item => {
+    const option = element('option', item.name);
+    option.value = item.id;
+    return option;
+  }));
+  select.value = service.id;
+  const request = ++ecovacsPage.request;
+  try {
+    const data = await api('ecovacs/page?id=' + encodeURIComponent(service.id));
+    if (request !== ecovacsPage.request) return;
+    if (data.error) throw new Error(data.error);
+    renderEcovacsPage(service, data);
+  } catch (error) {
+    $('#ecovacs-summary').textContent = error.message;
+  }
+}
+
+function renderEcovacsPage(service, data) {
+  const stateData = data.state || {};
+  $('#ecovacs-title').textContent = data.device?.name || service.name;
+  $('#ecovacs-summary').textContent = [
+    data.device?.class ? `Device class ${data.device.class}` : '',
+    stateData.map_id ? `Map ${stateData.map_id}` : '',
+    stateData.map_updated ? `Map updated ${stateData.map_updated}` : '',
+  ].filter(Boolean).join(' · ');
+  const last = stateData.last_clean || {};
+  const totals = stateData.totals || {};
+  const stats = element('dl', undefined, 'ecovacs-stats');
+  stats.replaceChildren(
+    ecovacsStat('State', stateData.state?.replaceAll('_', ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase()) || null),
+    ecovacsStat('Charge', Number.isFinite(stateData.battery) ? `${stateData.battery}%` : null),
+    ecovacsStat('Station', stateData.station?.replaceAll('_', ' ') || null),
+    ecovacsStat('Suction', stateData.suction?.replaceAll('_', ' ') || null),
+    ecovacsStat('Work mode', stateData.work_mode?.replaceAll('_', ' ') || null),
+    ecovacsStat('Water', Number.isFinite(stateData.water) ? String(stateData.water) : null),
+    ecovacsStat('Cleaned', [last.area != null ? `${last.area} m²` : null, ecovacsDuration(last.time)].filter(Boolean).join(' · ') || null),
+    ecovacsStat('Totals', [totals.cleanings != null ? `${totals.cleanings} cleanings` : null,
+      totals.area != null ? `${totals.area} m²` : null, ecovacsDuration(totals.time)].filter(Boolean).join(' · ') || null),
+    ecovacsStat('Clean count', stateData.clean_count != null ? String(stateData.clean_count) : null),
+    ecovacsStat('Error', stateData.error || 'None'));
+  $('#ecovacs-stats').replaceChildren(stats);
+  $('#ecovacs-controls').replaceChildren(ecovacsControls(service, {
+    status: 'online',
+    options: {rooms: data.rooms || [], current_suction: stateData.suction || '', current_work_mode: stateData.work_mode || ''},
+  }));
+}
+
+async function loadEcovacsMap() {
+  const service = ecovacsService();
+  const container = $('#ecovacs-map');
+  if (!service || state.view !== 'ecovacs' || !state.session) return;
+  container.replaceChildren(element('p', 'Loading map…'));
+  try {
+    const data = await api('ecovacs/map?id=' + encodeURIComponent(service.id));
+    if (data.error) throw new Error(data.error);
+    if (data.svg) {
+      container.innerHTML = data.svg;
+      return;
+    }
+    container.replaceChildren(
+      element('p', 'No map was returned for this device. The installed deebot-client may not accept this firmware’s map outline version; the room list below is what LabLoom can read reliably.'));
+  } catch (error) {
+    container.replaceChildren(element('p', error.message));
+  }
+}
+
+$('#ecovacs-refresh').onclick = () => { loadEcovacsPage(); loadEcovacsMap(); };
+$('#ecovacs-map-refresh').onclick = () => loadEcovacsMap();
+$('#ecovacs-device').onchange = event => {
+  ecovacsPage.serviceId = event.target.value || null;
+  loadEcovacsPage();
+  loadEcovacsMap();
+};
+
 function card(service) {
   const result = service.snapshot || {};
   // Downloads group: green everything while something is actively downloading.
@@ -289,6 +516,7 @@ function card(service) {
     metrics.append(metric);
   }
   if (metrics.children.length) article.append(metrics);
+  if (service.kind === 'ecovacs') article.append(ecovacsControls(service, result));
   if (state.manage) {
     const actions = element('div', undefined, 'card-actions');
     actions.append(button('Edit', () => edit(service)));
@@ -363,8 +591,8 @@ function fields() {
   if (!editing && (!address.value.trim() || address.value === previousSuggestion)) address.value = suggestion;
   address.placeholder = suggestion || 'https://example.com';
   previousSuggestion = suggestion;
-  const labels = {key:'API key or token', username:'Username', password:'Password', email:'Emporia account email',
-    site_id:'UniFi site ID (optional)', device_id:'Gateway device ID (optional)'};
+  const labels = {key:'API key or token', username:'Username', password:'Password', email:'Account email',
+    site_id:'UniFi site ID (optional)', device_id:'Device ID (optional)'};
   $('#credentials').replaceChildren(...credentials.map(field => {
     const label = element('label', labels[field]);
     const input = element('input');
@@ -552,6 +780,8 @@ $('#settings').onclick = async () => {
     }));
     settingsStatus.textContent = '';
     saveSettings.disabled = false;
+    if (state.updates) renderUpdatesSettings(state.updates);
+    else loadUpdates().catch(() => {});
   } catch (error) {
     settingsStatus.textContent = error.message;
   }
@@ -652,6 +882,9 @@ async function refresh(force = false) {
     const emporiaReady = data.services.some(item => item.kind in EMPORIA_LABELS);
     $('#tab-emporia').hidden = !emporiaReady;
     if (!emporiaReady && state.view === 'emporia') setView('overview');
+    const ecovacsReady = data.services.some(item => item.kind === 'ecovacs');
+    $('#tab-ecovacs').hidden = !ecovacsReady;
+    if (!ecovacsReady && state.view === 'ecovacs') setView('overview');
     if (force || !unchanged) render();
     loadSeries(force).catch(() => {}); // series are best-effort; never break refresh
   } catch (error) {
@@ -660,6 +893,83 @@ async function refresh(force = false) {
     if (request === dashboardRequest) refreshing = false;
   }
 }
+
+async function loadUpdates(force = false) {
+  if (!state.session) return;
+  try {
+    state.updates = await api(force ? 'updates/check' : 'updates', force ? {} : undefined);
+    renderUpdateBanner();
+    if (settingsEditor.open) renderUpdatesSettings(state.updates);
+  } catch {
+    /* Update checks are best-effort; never break the dashboard for PyPI. */
+  }
+}
+
+function renderUpdateBanner() {
+  const banner = $('#update-banner');
+  const visible = state.updates?.visible || [];
+  if (!state.updates?.enabled || !visible.length) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  banner.hidden = false;
+  banner.className = 'update-banner';
+  banner.replaceChildren(
+    element('span', 'Dependency updates available: ' + visible.map(item =>
+      `${item.name} ${item.installed || 'not installed'} → ${item.latest}${item.status === 'out_of_range' ? ' (outside the pinned range)' : ''}`).join(' · ')),
+    button('Details', () => $('#settings').click()),
+    button('Dismiss', async () => {
+      try {
+        state.updates = await api('updates/dismiss', {dismissed: Object.fromEntries(visible.map(item => [item.name, item.latest]))});
+        renderUpdateBanner();
+        if (settingsEditor.open) renderUpdatesSettings(state.updates);
+      } catch (error) {
+        $('#notice').textContent = error.message;
+      }
+    }));
+}
+
+function renderUpdatesSettings(data) {
+  const fields = $('#updates-fields');
+  const status = $('#updates-status');
+  if (!data?.enabled) {
+    fields.replaceChildren(element('p', 'Dependency checks run once an EcoVacs integration is configured.'));
+    status.textContent = '';
+    return;
+  }
+  fields.replaceChildren(...(data.packages || []).map(item => {
+    const row = element('div', undefined, 'update-row');
+    const label = element('span', `${item.name}: ${item.installed || 'not installed'} → ${item.latest || 'unknown'}`, 'update-status-' + item.status);
+    row.append(label);
+    if (item.latest) {
+      const link = element('a', 'PyPI', 'update-link');
+      link.href = item.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      row.append(link);
+    }
+    if (['available', 'out_of_range'].includes(item.status) && data.dismissed?.[item.name] !== item.latest) {
+      row.append(button('Dismiss', async () => {
+        try {
+          state.updates = await api('updates/dismiss', {name: item.name, latest: item.latest});
+          renderUpdateBanner();
+          renderUpdatesSettings(state.updates);
+        } catch (error) {
+          status.textContent = error.message;
+        }
+      }));
+    }
+    return row;
+  }));
+  status.textContent = data.error || (data.checked_at
+    ? `Last checked ${new Date(data.checked_at * 1000).toLocaleString()}.` : 'Not checked yet.');
+}
+
+$('#check-updates').onclick = async () => {
+  $('#updates-status').textContent = 'Checking PyPI…';
+  await loadUpdates(true);
+};
 
 async function loadVersion() {
   try {
@@ -686,6 +996,8 @@ async function showSession() {
     state.seriesAt = {};
     state.manage = false;
     state.historyEnabled = false;
+    state.updates = null;
+    $('#update-banner').hidden = true;
     cardCache.clear();
     emporia.series = [];
     emporia.live = [];
@@ -709,6 +1021,11 @@ async function showSession() {
   // back in from the Emporia tab showed the dashboard and Emporia views at once.
   $('#dashboard').hidden = !state.session || state.view !== 'overview';
   $('#emporia-view').hidden = !state.session || state.view !== 'emporia';
+  $('#ecovacs-view').hidden = !state.session || state.view !== 'ecovacs';
+  if (!state.session && ecovacsPage.timer) {
+    clearInterval(ecovacsPage.timer);
+    ecovacsPage.timer = null;
+  }
   $('#actions').hidden = !state.session;
   $('#auth-title').textContent = session.configured ? 'Sign in to LabLoom' : 'Set up LabLoom';
   $('#auth-submit').textContent = session.configured ? 'Sign in' : 'Set password';
@@ -727,7 +1044,10 @@ async function showSession() {
       $('#notice').textContent = error.message;
     }
   };
-  if (state.session) await refresh(true);
+  if (state.session) {
+    await refresh(true);
+    loadUpdates().catch(() => {});
+  }
 }
 
 async function changeAccess(action, data) {
@@ -758,16 +1078,29 @@ $('#password-form').onsubmit = async event => {
 // ---- View tabs ----
 function setView(view) {
   state.view = view;
-  const overview = view === 'overview';
-  $('#dashboard').hidden = !overview || !state.session;
-  $('#emporia-view').hidden = overview || !state.session;
-  $('#tab-overview').classList.toggle('active', overview);
-  $('#tab-emporia').classList.toggle('active', !overview);
+  $('#dashboard').hidden = view !== 'overview' || !state.session;
+  $('#emporia-view').hidden = view !== 'emporia' || !state.session;
+  $('#ecovacs-view').hidden = view !== 'ecovacs' || !state.session;
+  $('#tab-overview').classList.toggle('active', view === 'overview');
+  $('#tab-emporia').classList.toggle('active', view === 'emporia');
+  $('#tab-ecovacs').classList.toggle('active', view === 'ecovacs');
+  if (ecovacsPage.timer) {
+    clearInterval(ecovacsPage.timer);
+    ecovacsPage.timer = null;
+  }
   render();
-  if (!overview) loadEmporia();
+  if (view === 'emporia') loadEmporia();
+  if (view === 'ecovacs') {
+    loadEcovacsPage();
+    loadEcovacsMap();
+    ecovacsPage.timer = setInterval(() => {
+      if (state.view === 'ecovacs' && state.session) loadEcovacsPage();
+    }, 20000);
+  }
 }
 $('#tab-overview').onclick = () => setView('overview');
 $('#tab-emporia').onclick = () => setView('emporia');
+$('#tab-ecovacs').onclick = () => setView('ecovacs');
 
 // ---- Unraid banner: live 60-second graphs kept in the browser ----
 const unraidBuffers = {};

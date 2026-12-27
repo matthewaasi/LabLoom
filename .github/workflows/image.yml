@@ -15,11 +15,14 @@ jobs:
       image: ${{ steps.publish.outputs.image }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14' # deebot-client 18.x requires Python >= 3.14
       - name: Install Python dependencies
         run: python3 -m pip install -r requirements.txt
       - name: Verify server and dashboard
         run: |
-          python3 -m py_compile server.py adapters.py metrics.py history.py emporia.py
+          python3 -m py_compile server.py adapters.py metrics.py history.py emporia.py ecovacs.py updates.py
           node --check static/app.js
           node --test tests/dashboard.test.js
           python3 -m unittest discover -s tests

@@ -33,6 +33,7 @@ Use service addresses reachable **from the container**. A bare Docker container 
 | APC UPS | Reachable apcupsd NIS, e.g. `tcp://192.168.1.10:3551` | Power, charge, estimated runtime, load, voltage and event details |
 | Emporia Vue | Emporia account email and password | Whole-home power, circuit breakdown, monitor connection |
 | Emporia EV Charger | Emporia account email and password | Charger status, charge rate, current session, charging power |
+| EcoVacs T90 Pro Omni | EcoVacs account email and password | Robot state, battery, station, suction, work mode, last clean, totals, component lifespan, room list, and cleaning controls (see below) |
 | Unraid Host | Read-only host collector mount | Host CPU, RAM, and Intel iGPU engine usage |
 
 Use **Manage → Edit → Show on card** to select fields. Existing cards without a saved selection use the new defaults. Selected metrics that a service cannot supply show **Unavailable**, along with the reason when LabLoom can determine one — for example, a request that failed or timed out, or a field the console no longer reports. Use **Test connection** to see how many selections returned data and why the rest are unavailable. Optional viewer and device names are off by default. For Audiobookshelf, **Test connection** populates the library choices; a blank library field uses the first accessible library. qBittorrent, Deluge, and slskd can display separate rates or a combined download/upload row in Mbps or MiB/s. For qBittorrent, the category applies to torrent counts, active details and rates; session totals and disk space are client-wide.
@@ -56,6 +57,20 @@ Connect the UPS over USB to a machine running apcupsd, then point LabLoom at tha
 Emporia does not offer an API-key program, so LabLoom signs in to the Emporia cloud with your account email and password using the same AWS Cognito flow as the Emporia app and its official MCP server. Add one **Emporia Vue** integration for the energy monitor and one **Emporia EV Charger** integration for the charger; both can use the same account credentials, stored like other integration secrets in the local state file. LabLoom finds each device automatically and reports an error asking for a serial when the account has more than one monitor or charger; the optional serial field picks one explicitly.
 
 The Vue card shows whole-home power plus a per-circuit breakdown using the channel names from your Emporia app, and the charger card shows live status, configured charge rate, session energy/duration/cost, and charging power. Readings come from the Emporia cloud at the integration's polling interval (20 seconds by default), so compare against the Emporia app rather than treating LabLoom as a metering-grade source.
+
+### EcoVacs T90 Pro Omni
+
+EcoVacs has no public API-key program, so this integration signs in to the Ecovacs cloud with the account email and password and talks to the robot through the community `deebot-client` library (REST login plus a persistent MQTT session, the same transport Home Assistant's Ecovacs integration uses). Unlike the other integrations this one is **not read-only**: the card has Start full clean, Pause, Resume, Stop & dock, Dock, station actions (empty dustbin, wash mop, dry mop), and a room-clean form (rooms, suction, work mode, water, passes) plus saved app scenarios fetched with `getQuickCommand`.
+
+Once an EcoVacs integration is configured, an **EcoVacs** tab also appears in the sidebar. The page puts a stats strip (charge, state, station, suction, work mode, cleaned area/time, totals, clean count, error) above a dominant floorplan area, with the same controls in a panel on the right. The floorplan is requested from `deebot-client`'s SVG map; if no map is returned, the page shows the room list instead of a blank map. There is no cleaning-percentage in the library's stats — cleaned area and time are shown as reported.
+
+The floorplan needs `deebot-client` 18.x, which requires **Python ≥ 3.14** (the image base is `python:3.14-slim`). Released `deebot-client` only accepts map outline version `"1"`, but firmware 1.10x sends `"2"`, so `ecovacs.py` applies the upstream fix from [deebot-client PR #1870](https://github.com/DeebotUniverse/client.py/pull/1870) at runtime (accept `"1"` and `"2"`, still skip `"0"`, still analyse anything else). The patch is a no-op once a release ships the fix. It is covered by handler tests against both stubbed and real `deebot-client` 18.9.0; a live-robot map render has not been verified.
+
+The integration is built for **firmware 1.10x** (verified payloads on 1.103.0, for both `twunby` and `k2iwaq` hardware classes). Cleaning uses `clean_V2` custom commands — the V1 `clean` command is rejected with `20003 rcp not support` on this firmware — and stop uses `stop_and_return`, the only stop form accepted on `twunby`. Room cleans send `freeClean` as `1,<room id>` elements joined by `;`, with suction, work mode, water, and clean count set globally first.
+
+One persistent session is kept per account and shared by every EcoVacs card on that account. Do not run a second tool against the same account at the same time: opening many short-lived deebot-client sessions can knock the robot offline on the Ecovacs cloud, and recovery needs a power-cycle.
+
+Use **Test connection** before saving; if the account has several vacuums, enter a device name or ID. The country code defaults to `US`. This adapter has **not yet been verified against a live robot** — the payload builders and control dispatch are unit-tested with mocks, and the session layer has not been run against a real account. Compare behaviour against the Ecovacs app and report any mismatch.
 
 ### Emporia history viewer
 

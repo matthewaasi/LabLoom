@@ -7,6 +7,7 @@
     <nav class="tabs side-nav" id="tabs" aria-label="Views">
       <button id="tab-overview" class="tab side-link active"><span class="side-icon" aria-hidden="true">⌂</span> Overview</button>
       <button id="tab-emporia" class="tab side-link"><span class="side-icon" aria-hidden="true">⚡</span> Emporia</button>
+      <button id="tab-ecovacs" class="tab side-link" hidden><span class="side-icon" aria-hidden="true">◎</span> EcoVacs</button>
     </nav>
     <p class="side-label">Setup</p>
     <button id="settings" class="side-link"><span class="side-icon" aria-hidden="true">⚙</span> Settings</button>
@@ -18,8 +19,9 @@
 <div class="shell">
 <main>
 <section id="auth" hidden><h1 id="auth-title"></h1><p class="auth-help">Your homelab dashboard. Integrations read metrics from the server, so your browser never needs the service credentials.</p><form id="auth-form"><label>Admin password<input name="password" type="password" required maxlength="256"></label><div class="actions"><button class="primary" id="auth-submit">Continue</button><button type="button" id="skip-password" hidden>Continue without a password</button></div></form></section>
-<section id="dashboard" hidden><div class="heading page-head"><div><h1 id="page-title">Overview</h1><p id="summary"></p></div><label class="filter">Filter integrations<input id="filter" type="search" placeholder="Search by name or group"></label></div><div id="groups"></div></section>
+<section id="dashboard" hidden><div class="heading page-head"><div><h1 id="page-title">Overview</h1><p id="summary"></p></div><label class="filter">Filter integrations<input id="filter" type="search" placeholder="Search by name or group"></label></div><div id="update-banner" hidden></div><div id="groups"></div></section>
 <section id="emporia-view" hidden><div class="heading page-head"><div><h1>Emporia</h1><p id="emporia-summary"></p></div><div class="emporia-controls"><label id="emporia-kind-field" hidden>Device family<select id="emporia-kind"></select></label><label id="emporia-device-field" hidden>Device<select id="emporia-device"></select></label><div class="seg" id="emporia-range" role="group" aria-label="Time range"></div></div></div><div id="emporia-chart"></div><div id="emporia-circuits"></div></section>
+<section id="ecovacs-view" hidden><div class="heading page-head"><div><h1 id="ecovacs-title">EcoVacs</h1><p id="ecovacs-summary"></p></div><div class="actions"><label id="ecovacs-device-field" hidden>Device<select id="ecovacs-device"></select></label><button type="button" id="ecovacs-refresh">Refresh</button></div></div><div id="ecovacs-stats"></div><div class="ecovacs-page"><div class="ecovacs-map-wrap"><div class="ecovacs-map-head"><h2>Map</h2><button type="button" id="ecovacs-map-refresh">Refresh map</button></div><div id="ecovacs-map"></div></div><aside id="ecovacs-controls" class="ecovacs-aside"></aside></div></section>
 <p id="notice" role="status"></p>
 </main>
 </div>
@@ -44,6 +46,12 @@
     </fieldset>
     <div class="actions dialog-actions"><button class="primary" id="save-settings">Save settings</button></div>
   </form>
+  <fieldset><legend>Dependency updates</legend>
+    <p class="field-help">LabLoom checks PyPI at most once a day (and on Check now) for newer versions of the packages in requirements.txt. It only notifies — updating means editing requirements.txt and rebuilding the image by hand.</p>
+    <div id="updates-fields"></div>
+    <p id="updates-status" role="status"></p>
+    <div class="actions"><button type="button" id="check-updates">Check now</button></div>
+  </fieldset>
 </dialog>
 <dialog id="password-editor"><form id="password-form"><h2>Require a password</h2><label>Admin password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label><p id="password-error" role="status"></p><div class="actions"><button type="button" id="cancel-password">Cancel</button><button class="primary">Set password</button></div></form></dialog>
 <dialog id="editor"><form id="integration-form"><div class="dialog-head"><h2 id="editor-title">Add integration</h2><button type="button" id="close" aria-label="Close">×</button></div><label>Integration<select name="kind" id="kind"></select></label><div class="two"><label>Name<input name="name" maxlength="80"></label><label>Dashboard Section<input name="group" maxlength="80" list="sections" aria-describedby="section-help"></label></div><datalist id="sections"></datalist><p id="section-help" class="field-help">Use an existing section name or type a new one. Leave blank to use the default.</p><label id="address-field">Service address<input name="url" required></label><div id="credentials"></div><div id="integration-options"></div><p id="host-help" class="field-help" hidden></p><fieldset id="metric-picker"><legend>Show on card</legend><div id="metric-fields"></div></fieldset><label class="check" id="tls-field"><input type="checkbox" name="allow_self_signed"> Allow an unverified HTTPS certificate</label><p id="test-result" role="status"></p><div class="actions dialog-actions"><button type="button" id="test">Test connection</button><button class="primary">Save integration</button></div></form></dialog>
