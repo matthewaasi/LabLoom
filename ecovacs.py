@@ -222,10 +222,10 @@ def _replace_map_markers(svg):
     if not svg or '</svg>' not in svg:
         return svg
     markers = {
-        'd': '<g id="d"><image href="/icons/ecovacs.png" x="-14" y="-14" '
-             'width="28" height="28"/></g>',
-        'c': '<g id="c"><image href="/icons/ecovacs-dock.png" x="-11" y="-19.4" '
-             'width="22" height="38.8"/></g>',
+        'd': '<g id="d"><image href="/icons/ecovacs.png" x="-7" y="-7" '
+             'width="14" height="14"/></g>',
+        'c': '<g id="c"><image href="/icons/ecovacs-dock.png" x="-5.5" y="-9.7" '
+             'width="11" height="19.4"/></g>',
     }
     for marker_id, replacement in markers.items():
         svg = re.sub(rf'<g[^>]*\bid="{marker_id}"[^>]*>.*?</g>', lambda _m: replacement,

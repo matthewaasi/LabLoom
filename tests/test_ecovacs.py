@@ -280,10 +280,10 @@ class MapTests(unittest.TestCase):
             '<g id="c"><path d="M4-6.4C4-4.2 0 0 0 0"/></g>'
             '</defs><use href="#d" x="10" y="-20"/><use href="#c" x="-30" y="40"/></svg>')
         result = asyncio.run(session._map_svg())
-        self.assertIn('<g id="d"><image href="/icons/ecovacs.png" x="-14" y="-14" '
-                      'width="28" height="28"/></g>', result)
-        self.assertIn('<g id="c"><image href="/icons/ecovacs-dock.png" x="-11" y="-19.4" '
-                      'width="22" height="38.8"/></g>', result)
+        self.assertIn('<g id="d"><image href="/icons/ecovacs.png" x="-7" y="-7" '
+                      'width="14" height="14"/></g>', result)
+        self.assertIn('<g id="c"><image href="/icons/ecovacs-dock.png" x="-5.5" y="-9.7" '
+                      'width="11" height="19.4"/></g>', result)
         self.assertIn('<use href="#d" x="10" y="-20"/>', result)
         self.assertIn('<use href="#c" x="-30" y="40"/>', result)
         self.assertNotIn('fill="blue"', result)
