@@ -140,6 +140,17 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(device.sent[-1].args,
                          ('clean_V2', {'act': 'start', 'content': {'type': 'freeClean', 'value': '1,6;1,8'}}))
 
+    def test_start_applies_optional_settings_before_dispatch(self):
+        device = FakeDevice()
+        run_control(device, 'start', {'suction': 'max', 'work_mode': 'vacuum', 'water': 30, 'passes': 2})
+        self.assertEqual([type(command).__name__ for command in device.sent],
+                         ['SetFanSpeed', 'SetWorkMode', 'SetWaterInfo', 'SetCleanCount', 'CustomCommand'])
+        self.assertEqual(device.sent[-1].args,
+                         ('clean_V2', {'act': 'start', 'content': {'type': 'auto'}}))
+        run_control(device, 'start')  # no settings: dispatch only
+        self.assertEqual(device.sent[-1].args,
+                         ('clean_V2', {'act': 'start', 'content': {'type': 'auto'}}))
+
     def test_clean_rooms_validates_before_sending_anything(self):
         device = FakeDevice()
         with self.assertRaises(ecovacs.EcoVacsError):

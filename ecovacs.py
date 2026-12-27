@@ -555,15 +555,58 @@ class _Session:
     async def _set_setting(self, command):
         await self._device.execute_command(command)
 
-    async def _control(self, action, params):
-        from deebot_client.commands.json.charge import Charge
+    async def _apply_clean_settings(self, params):
+        """Validate every global clean setting first, then apply them in order.
+
+        Shared by full cleans and room cleans (including scheduled runs) so a
+        bad value never leaves the robot with a half-applied configuration.
+        """
         from deebot_client.commands.json.clean_count import SetCleanCount
         from deebot_client.commands.json.fan_speed import SetFanSpeed
         from deebot_client.commands.json.water_info import SetWaterInfo
         from deebot_client.commands.json.work_mode import SetWorkMode
         from deebot_client.events import FanSpeedLevel, WorkMode
 
+        suction = str(params.get('suction') or '')
+        if suction and suction not in SUCTIONS:
+            raise EcoVacsError(f'Suction must be one of: {", ".join(SUCTIONS)}.')
+        work_mode = str(params.get('work_mode') or '')
+        if work_mode and work_mode not in WORK_MODES:
+            raise EcoVacsError(f'Work mode must be one of: {", ".join(WORK_MODES)}.')
+        water = params.get('water')
+        if water not in (None, ''):
+            try:
+                water = int(water)
+            except (TypeError, ValueError):
+                raise EcoVacsError('Water level must be a whole number from 0 to 50.') from None
+            if not 0 <= water <= 50:
+                raise EcoVacsError('Water level must be a whole number from 0 to 50.')
+        passes = params.get('passes')
+        if passes not in (None, ''):
+            try:
+                passes = int(passes)
+            except (TypeError, ValueError):
+                raise EcoVacsError('Passes must be a whole number from 1 to 3.') from None
+            if not 1 <= passes <= 3:
+                raise EcoVacsError('Passes must be a whole number from 1 to 3.')
+        if suction:
+            await self._set_setting(SetFanSpeed(FanSpeedLevel[suction.upper()]))
+        if work_mode:
+            await self._set_setting(SetWorkMode(WorkMode[work_mode.upper()]))
+        if water not in (None, ''):
+            await self._set_setting(SetWaterInfo(custom_amount=water))
+        if passes not in (None, ''):
+            await self._set_setting(SetCleanCount(passes))
+
+    async def _control(self, action, params):
+        from deebot_client.commands.json.charge import Charge
+        from deebot_client.commands.json.fan_speed import SetFanSpeed
+        from deebot_client.commands.json.water_info import SetWaterInfo
+        from deebot_client.commands.json.work_mode import SetWorkMode
+        from deebot_client.events import FanSpeedLevel, WorkMode
+
         if action == 'start':
+            await self._apply_clean_settings(params)
             await self._custom(*clean_v2_payload('start'))
             return 'Full clean started.'
         if action == 'pause':
@@ -611,36 +654,7 @@ class _Session:
         if action == 'clean_rooms':
             # Validate everything first, then set the global settings, and
             # only dispatch the room clean once those have all succeeded.
-            suction = str(params.get('suction') or '')
-            if suction and suction not in SUCTIONS:
-                raise EcoVacsError(f'Suction must be one of: {", ".join(SUCTIONS)}.')
-            work_mode = str(params.get('work_mode') or '')
-            if work_mode and work_mode not in WORK_MODES:
-                raise EcoVacsError(f'Work mode must be one of: {", ".join(WORK_MODES)}.')
-            water = params.get('water')
-            if water not in (None, ''):
-                try:
-                    water = int(water)
-                except (TypeError, ValueError):
-                    raise EcoVacsError('Water level must be a whole number from 0 to 50.') from None
-                if not 0 <= water <= 50:
-                    raise EcoVacsError('Water level must be a whole number from 0 to 50.')
-            passes = params.get('passes')
-            if passes not in (None, ''):
-                try:
-                    passes = int(passes)
-                except (TypeError, ValueError):
-                    raise EcoVacsError('Passes must be a whole number from 1 to 3.') from None
-                if not 1 <= passes <= 3:
-                    raise EcoVacsError('Passes must be a whole number from 1 to 3.')
-            if suction:
-                await self._set_setting(SetFanSpeed(FanSpeedLevel[suction.upper()]))
-            if work_mode:
-                await self._set_setting(SetWorkMode(WorkMode[work_mode.upper()]))
-            if water not in (None, ''):
-                await self._set_setting(SetWaterInfo(custom_amount=water))
-            if passes not in (None, ''):
-                await self._set_setting(SetCleanCount(passes))
+            await self._apply_clean_settings(params)
             await self._custom(*rooms_payload(params.get('rooms') or []))
             return 'Room clean started.'
         raise EcoVacsError(f'Unknown EcoVacs action {action!r}.')

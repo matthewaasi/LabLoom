@@ -46,6 +46,7 @@ function dashboard() {
     state.metrics = {emporia_vue: [{id: 'power', label: 'Power'}]};
     ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, emporiaLiveSeries, showSession,
       unraidBuffers, $, card, ecovacsTitle, ecovacsPage, ecovacsIsCleaning, syncEcovacsMapTimer,
+      scheduleActionDescription,
       isGroupCollapsed, toggleGroup, setApi(fn) { api = fn; }})
   `, context);
   return {...app, intervals};
@@ -72,6 +73,15 @@ test('EcoVacs display values use Title Case', () => {
   assert.equal(app.ecovacsTitle('vacuum_and_mop'), 'Vacuum And Mop');
   assert.equal(app.ecovacsTitle(''), null);
   assert.equal(app.ecovacsTitle(undefined), null);
+});
+
+test('EcoVacs schedule descriptions summarize each action kind', () => {
+  const app = dashboard();
+  assert.equal(app.scheduleActionDescription({kind: 'full', suction: 'max', passes: 2}), 'Full clean (Max, 2 passes)');
+  assert.equal(app.scheduleActionDescription({kind: 'rooms', rooms: ['1', '3'], work_mode: 'mop'}), 'Clean 2 room(s) (Mop)');
+  assert.equal(app.scheduleActionDescription({kind: 'scenario', qcid: '5510'}), 'Saved scenario 5510');
+  assert.equal(app.scheduleActionDescription({kind: 'dock'}), 'Return to dock');
+  assert.equal(app.scheduleActionDescription({kind: 'station', station: 'wash_mop'}), 'Station: Wash Mop');
 });
 
 test('EcoVacs map polls every 5s only while cleaning', () => {

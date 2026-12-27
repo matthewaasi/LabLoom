@@ -22,7 +22,7 @@ jobs:
         run: python3 -m pip install -r requirements.txt
       - name: Verify server and dashboard
         run: |
-          python3 -m py_compile server.py adapters.py metrics.py history.py emporia.py ecovacs.py updates.py
+          python3 -m py_compile server.py adapters.py metrics.py history.py emporia.py ecovacs.py ecovacs_schedules.py updates.py
           node --check static/app.js
           node --test tests/dashboard.test.js
           python3 -m unittest discover -s tests

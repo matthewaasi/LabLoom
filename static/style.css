@@ -137,6 +137,16 @@ body.banner-visible{--banner-gap:calc(var(--banner-h,5rem) + 1rem)}
 #ecovacs-map .ecovacs-room-label rect{fill:none;stroke:#334155;stroke-width:1.2}
 #ecovacs-map .ecovacs-room-label text{fill:#334155;font-size:12px;font-weight:650;dominant-baseline:central}
 .ecovacs-aside .ecovacs-controls{border-top:0;padding-top:0;margin-top:0}
+.ecovacs-schedules-panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem;box-shadow:var(--shadow-sm);margin-top:1rem}
+.ecovacs-schedules-panel h2{margin-bottom:.4rem}
+.ecovacs-schedules-panel p{color:var(--muted);font-size:.88rem;margin:.4rem 0}
+.ecovacs-schedule-row{display:flex;flex-wrap:wrap;gap:.8rem;justify-content:space-between;align-items:flex-start;border-top:1px solid var(--line);padding:.6rem 0}
+.ecovacs-schedule-summary{display:flex;flex-direction:column;gap:.2rem;font-size:.9rem}
+.ecovacs-schedule-summary span{color:var(--muted);font-size:.85rem}
+.ecovacs-schedule-form{display:flex;flex-wrap:wrap;gap:.8rem;align-items:flex-end;margin-top:.6rem}
+.ecovacs-schedule-form select,.ecovacs-schedule-form input[type=time]{width:auto}
+.ecovacs-schedule-form .card-actions{margin-top:0}
+#ecovacs-schedules>h2{margin:1rem 0 .2rem}
 @media (max-width:900px){.ecovacs-page{grid-template-columns:1fr}#ecovacs-map{height:min(calc(70dvh - var(--banner-gap,0px)),720px)}}
 .update-banner{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.8rem 0;padding:.6rem .8rem;border:1px solid var(--line-strong);border-radius:8px;background:var(--chip)}
 .update-row{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.4rem 0}

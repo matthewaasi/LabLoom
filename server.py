@@ -33,12 +33,13 @@ import time
 import traceback
 
 import ecovacs
+import ecovacs_schedules
 import history
 import updates
 from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '3.2.2'
+VERSION = '3.3.0'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -53,7 +54,8 @@ ATTEMPTS = {}
 CACHE = {}
 POLL_STATE = {}
 CLIENT_SEEN = 0.0  # last signed-in dashboard poll; the open dashboard refreshes every two seconds
-STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_intervals': {}}
+STATE = {'password': None, 'passwordless': False, 'services': [], 'poll_intervals': {},
+         'ecovacs_schedules': []}
 POLL_DEFAULTS = {kind: {'unraid': 2, 'unifi': 4}.get(kind, 20) for kind in CATALOG}
 POLL_MIN, POLL_MAX = 2, 3600
 CLIENT_IDLE_AFTER = 30  # grace window: polls every two seconds keep an open dashboard "active"
@@ -115,6 +117,8 @@ def validate_loaded_state(value):
         raise ValueError('state file services must be a list')
     if 'poll_intervals' in value and not isinstance(value['poll_intervals'], dict):
         raise ValueError('state file poll_intervals must be an object')
+    if 'ecovacs_schedules' in value and not isinstance(value['ecovacs_schedules'], list):
+        raise ValueError('state file ecovacs_schedules must be a list')
     if 'password' in value and value['password'] is not None and not isinstance(value['password'], dict):
         raise ValueError('state file password must be an object or null')
     if 'passwordless' in value:
@@ -448,6 +452,64 @@ def schedule():
     sweep()
 
 
+def stored_schedules():
+    """Validated EcoVacs schedules from STATE (caller may hold LOCK)."""
+    schedules = STATE.get('ecovacs_schedules')
+    return [item for item in schedules if isinstance(item, dict)] if isinstance(schedules, list) else []
+
+
+def run_ecovacs_schedules(now=None):
+    """Fire any EcoVacs schedules due now, regardless of whether a client is open.
+
+    Unlike polling in schedule(), schedules are explicit user actions, so the
+    client-idle pause does not apply. Each occurrence is claimed (last_fired
+    persisted) under LOCK before dispatching on a worker, so two ticks can
+    never fire the same occurrence twice.
+    """
+    from datetime import datetime as _datetime, timezone as _timezone
+    if now is None:
+        now = _datetime.now(_timezone.utc)
+    with LOCK:
+        records = {item['id']: item for item in STATE.get('services', []) if isinstance(item, dict) and item.get('id')}
+        due = [(schedule, key) for schedule, key in ecovacs_schedules.due_schedules(stored_schedules(), now)
+               if schedule.get('service_id') in records and records[schedule['service_id']].get('kind') in ECOVACS]
+        if not due:
+            return
+        updated = stored_schedules()
+        claimed = []
+        for schedule, key in due:
+            for stored in updated:
+                if stored.get('id') == schedule.get('id') and stored.get('last_fired') != key:
+                    stored['last_fired'] = key
+                    claimed.append((stored, records[stored['service_id']]))
+                    break
+        if claimed:
+            save({'ecovacs_schedules': updated})
+    for schedule, record in claimed:
+        WORKERS.submit(_fire_ecovacs_schedule, dict(schedule), dict(record))
+
+
+def _fire_ecovacs_schedule(schedule, record):
+    action, params = ecovacs_schedules.control_params_for_schedule(schedule)
+    try:
+        message = ecovacs.control(*ecovacs.for_record(record), action=action, params=params)
+        result, error = message, None
+    except Exception as error_:  # robot offline, bad credentials, ...: record, never raise
+        print(f'LabLoom EcoVacs schedule {schedule.get("name", schedule.get("id"))} failed: '
+              f'{type(error_).__name__}', file=sys.stderr, flush=True)
+        result, error = None, 'The robot did not answer. The schedule was marked fired so it will not retry this occurrence.'
+    with LOCK:
+        updated = stored_schedules()
+        for stored in updated:
+            if stored.get('id') == schedule.get('id'):
+                stored['last_result'] = result
+                stored['last_error'] = error
+                break
+        else:
+            return
+        save({'ecovacs_schedules': updated})
+
+
 def history_worker(stop):
     """Keep database I/O off the scheduler and HTTP request paths."""
     pending = None
@@ -686,6 +748,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, payload)
         if path == '/api/updates':
             return self.respond(200, updates_payload())
+        if path == '/api/ecovacs/schedules':
+            params = parse_qs(urlsplit(self.path).query)
+            service_id = (params.get('id') or [''])[0]
+            with LOCK:
+                record = next((item for item in STATE['services'] if item['id'] == service_id), None)
+                schedules = [dict(item) for item in stored_schedules() if item.get('service_id') == service_id]
+            if not record or record['kind'] not in ECOVACS:
+                return self.respond(404, {'error': 'EcoVacs integration not found.'})
+            from datetime import datetime as _datetime, timezone as _timezone
+            now = _datetime.now(_timezone.utc)
+            for stored in schedules:
+                upcoming = ecovacs_schedules.next_occurrence(stored, now)
+                stored['next'] = upcoming.isoformat() if upcoming else None
+            return self.respond(200, {'schedules': schedules})
         if path in ('/api/ecovacs/rooms', '/api/ecovacs/scenarios', '/api/ecovacs/page', '/api/ecovacs/map'):
             params = parse_qs(urlsplit(self.path).query)
             with LOCK:
@@ -780,6 +856,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {'error': 'The robot did not answer the command. Try again shortly.'})
             CACHE.pop(record['id'], None)
             return self.respond(200, {'ok': True, 'message': message})
+        if path == '/api/ecovacs/schedules':
+            if data.get('action') == 'delete':
+                with LOCK:
+                    schedules = stored_schedules()
+                    kept = [item for item in schedules if item.get('id') != data.get('id')]
+                    if len(kept) == len(schedules):
+                        return self.respond(404, {'error': 'Schedule no longer exists.'})
+                    save({'ecovacs_schedules': kept})
+                return self.respond(200, {'ok': True})
+            with LOCK:
+                existing = next((item for item in stored_schedules() if item.get('id') == data.get('id')), None)
+                if data.get('id') and not existing:
+                    return self.respond(404, {'error': 'Schedule no longer exists.'})
+                record = next((item for item in STATE['services']
+                               if item['id'] == data.get('service_id')), None)
+                if not record or record['kind'] not in ECOVACS:
+                    return self.respond(404, {'error': 'EcoVacs integration not found.'})
+                schedule = ecovacs_schedules.validate_schedule(data, existing)
+                schedules = stored_schedules()
+                if not existing and len([item for item in schedules
+                                          if item.get('service_id') == record['id']]) >= ecovacs_schedules.MAX_SCHEDULES_PER_SERVICE:
+                    return self.respond(400, {'error': f'At most {ecovacs_schedules.MAX_SCHEDULES_PER_SERVICE} schedules per integration.'})
+                if existing:
+                    schedules = [schedule if item.get('id') == existing['id'] else item for item in schedules]
+                else:
+                    schedules = schedules + [schedule]
+                save({'ecovacs_schedules': schedules})
+            return self.respond(200, {'ok': True, 'schedule': schedule})
         if path == '/api/ecovacs/verify':
             with LOCK:
                 record = next((item for item in STATE['services'] if item['id'] == data.get('id')), None)
@@ -850,7 +954,11 @@ class Handler(BaseHTTPRequestHandler):
             if data.get('id') and not old:
                 return self.respond(404, {'error': 'Integration no longer exists.'})
             if path == '/api/delete' and old:
-                save({'services': [item for item in services if item != old]})
+                changes = {'services': [item for item in services if item != old]}
+                if old.get('kind') in ECOVACS:
+                    changes['ecovacs_schedules'] = [item for item in stored_schedules()
+                                                     if item.get('service_id') != old['id']]
+                save(changes)
                 CACHE.pop(old['id'], None)
                 POLL_STATE.pop(old['id'], None)
             elif path == '/api/move' and old:
@@ -955,12 +1063,20 @@ class Server(ThreadingHTTPServer):
 
 
 def ticker(stop):
-    """Background scheduler; a schedule() failure must never kill the thread."""
+    """Background scheduler; a failure must never kill the thread.
+
+    EcoVacs schedules run on every tick too, independent of schedule()'s
+    client-idle pause, so a scheduled clean fires with no browser open.
+    """
     while not stop.wait(1.0):
         try:
             schedule()
         except Exception as error:
             print(f'LabLoom scheduler tick failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
+        try:
+            run_ecovacs_schedules()
+        except Exception as error:
+            print(f'LabLoom EcoVacs schedule tick failed: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':
@@ -997,7 +1113,8 @@ if __name__ == '__main__':
     # tick runs the same schedule() pass a browser poll triggers. Other integrations
     # only sample while a dashboard is open (or was seen within CLIENT_IDLE_AFTER);
     # schedule() is LOCK-guarded and throttled per integration, so a concurrent
-    # /api/dashboard call is harmless.
+    # /api/dashboard call is harmless. EcoVacs schedules are the exception:
+    # run_ecovacs_schedules() fires them on every tick regardless.
     stop_ticker = Event()
     writer = Thread(target=history_worker, args=(stop_ticker,), daemon=True, name='labloom-history')
     writer.start()

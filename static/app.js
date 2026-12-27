@@ -479,7 +479,247 @@ function ecovacsControls(service, result) {
   return panel;
 }
 
-const ecovacsPage = {serviceId: null, timer: null, mapTimer: null, request: 0, mapInFlight: false, cleaning: false};
+const ECOVACS_SCHEDULE_DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'],
+  ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
+const ECOVACS_SCHEDULE_ZONES = ['UTC', 'America/Chicago', 'America/New_York', 'America/Denver',
+  'America/Los_Angeles', 'Europe/London', 'Europe/Berlin', 'Asia/Tokyo', 'Australia/Sydney'];
+const ecovacsScheduleCache = {};
+let ecovacsScheduleEditing = null; // schedule id, 'new', or null when the list is shown
+
+function scheduleActionDescription(action) {
+  if (!action) return '';
+  const settings = [
+    ...(action.suction ? [ecovacsTitle(action.suction)] : []),
+    ...(action.work_mode ? [ecovacsTitle(action.work_mode)] : []),
+    ...(action.water !== undefined ? [`water ${action.water}`] : []),
+    ...(action.passes ? [`${action.passes} pass${action.passes > 1 ? 'es' : ''}`] : []),
+  ].join(', ');
+  if (action.kind === 'full') return 'Full clean' + (settings ? ` (${settings})` : '');
+  if (action.kind === 'rooms') return `Clean ${action.rooms?.length || 0} room(s)` + (settings ? ` (${settings})` : '');
+  if (action.kind === 'scenario') return `Saved scenario ${action.qcid}`;
+  if (action.kind === 'dock') return 'Return to dock';
+  return `Station: ${ecovacsTitle(action.station) || action.station}`;
+}
+
+function scheduleRunNow(service, schedule) {
+  const action = schedule.action || {};
+  if (action.kind === 'full') return ecovacsAction(service, 'start', {suction: action.suction, work_mode: action.work_mode, water: action.water, passes: action.passes});
+  if (action.kind === 'rooms') return ecovacsAction(service, 'clean_rooms', {rooms: action.rooms || [], suction: action.suction, work_mode: action.work_mode, water: action.water, passes: action.passes});
+  if (action.kind === 'scenario') return ecovacsAction(service, 'scenario', {qcid: action.qcid});
+  if (action.kind === 'dock') return ecovacsAction(service, 'dock');
+  return ecovacsAction(service, 'station', {station: action.station});
+}
+
+async function loadEcovacsSchedules(service) {
+  if (!service || state.view !== 'ecovacs' || !state.session || ecovacsScheduleEditing) return;
+  try {
+    const result = await api('ecovacs/schedules?id=' + encodeURIComponent(service.id));
+    if (result.error) throw new Error(result.error);
+    ecovacsScheduleCache[service.id] = result.schedules || [];
+  } catch (error) {
+    const container = $('#ecovacs-schedules');
+    if (container) container.replaceChildren(element('p', error.message));
+    return;
+  }
+  renderEcovacsSchedules(service);
+}
+
+function renderEcovacsSchedules(service) {
+  const container = $('#ecovacs-schedules');
+  if (!container || state.view !== 'ecovacs') return;
+  if (ecovacsScheduleEditing) {
+    const editing = ecovacsScheduleEditing === 'new'
+      ? null : (ecovacsScheduleCache[service.id] || []).find(item => item.id === ecovacsScheduleEditing);
+    renderEcovacsScheduleEditor(service, editing);
+    return;
+  }
+  const schedules = ecovacsScheduleCache[service.id] || [];
+  const panel = element('div', undefined, 'ecovacs-schedules-panel');
+  panel.append(element('h2', 'Schedules'));
+  panel.append(element('p', 'Schedules made in the ECOVACS Home app run on the robot, but deebot-client can\'t read or edit them. Schedules below are managed by LabLoom and fire even with no browser open.'));
+  const list = element('div', undefined, 'ecovacs-schedule-list');
+  if (!schedules.length) list.append(element('p', 'No LabLoom schedules yet.'));
+  for (const schedule of schedules) {
+    const row = element('div', undefined, 'ecovacs-schedule-row');
+    const summary = element('div', undefined, 'ecovacs-schedule-summary');
+    summary.append(
+      element('strong', schedule.name),
+      element('span', `${(schedule.days || []).map(day => ECOVACS_SCHEDULE_DAYS.find(([key]) => key === day)?.[1] || day).join(' ') || '—'} · ${schedule.time} ${schedule.timezone || 'UTC'} · ${scheduleActionDescription(schedule.action)}`));
+    const next = schedule.next ? new Date(schedule.next) : null;
+    summary.append(element('span', schedule.enabled
+      ? (next ? `Next: ${next.toLocaleString()}` : 'No upcoming run') : 'Paused'));
+    if (schedule.last_error) summary.append(element('span', `Last run failed: ${schedule.last_error}`));
+    else if (schedule.last_result) summary.append(element('span', `Last run: ${schedule.last_result}`));
+    row.append(summary);
+    const actions = element('div', undefined, 'card-actions');
+    actions.append(
+      button(schedule.enabled ? 'Pause' : 'Enable', async () => {
+        try {
+          const result = await api('ecovacs/schedules', {...schedule, enabled: !schedule.enabled});
+          if (result.error) throw new Error(result.error);
+          await loadEcovacsSchedules(service);
+        } catch (error) { $('#notice').textContent = error.message; }
+      }),
+      button('Run now', () => scheduleRunNow(service, schedule)),
+      button('Edit', () => { ecovacsScheduleEditing = schedule.id; renderEcovacsSchedules(service); }),
+      button('Delete', async () => {
+        if (!confirm(`Delete schedule “${schedule.name}”?`)) return;
+        try {
+          const result = await api('ecovacs/schedules', {action: 'delete', id: schedule.id});
+          if (result.error) throw new Error(result.error);
+          await loadEcovacsSchedules(service);
+        } catch (error) { $('#notice').textContent = error.message; }
+      }));
+    row.append(actions);
+    list.append(row);
+  }
+  panel.append(list, button('New schedule', () => { ecovacsScheduleEditing = 'new'; renderEcovacsSchedules(service); }));
+  container.replaceChildren(panel);
+}
+
+function renderEcovacsScheduleEditor(service, existing) {
+  const container = $('#ecovacs-schedules');
+  if (!container) return;
+  const form = element('form', undefined, 'ecovacs-schedule-form');
+  const action = existing?.action || {};
+  const nameInput = element('input');
+  nameInput.value = existing?.name || '';
+  nameInput.maxLength = 80;
+  nameInput.placeholder = 'Schedule name';
+  const enabledInput = element('input');
+  enabledInput.type = 'checkbox';
+  enabledInput.checked = existing ? existing.enabled !== false : true;
+  form.append(
+    ecovacsField('Name', nameInput),
+    ecovacsField('Enabled', enabledInput));
+  const dayToggles = element('div', undefined, 'ecovacs-rooms');
+  const selectedDays = new Set(existing?.days || []);
+  for (const [key, label] of ECOVACS_SCHEDULE_DAYS) {
+    const toggle = button(label, () => {
+      toggle.classList.toggle('selected', !toggle.classList.contains('selected'));
+      toggle.setAttribute('aria-pressed', String(toggle.classList.contains('selected')));
+    });
+    toggle.classList.add('ecovacs-room-toggle');
+    if (selectedDays.has(key)) {
+      toggle.classList.add('selected');
+      toggle.setAttribute('aria-pressed', 'true');
+    } else toggle.setAttribute('aria-pressed', 'false');
+    dayToggles.append(toggle);
+  }
+  const daysField = ecovacsField('Days', dayToggles);
+  const timeInput = element('input');
+  timeInput.type = 'time';
+  timeInput.value = existing?.time || '08:30';
+  const zones = [...ECOVACS_SCHEDULE_ZONES];
+  try {
+    const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (localZone && !zones.includes(localZone)) zones.unshift(localZone);
+  } catch { /* fall back to the preset list */ }
+  if (existing?.timezone && !zones.includes(existing.timezone)) zones.push(existing.timezone);
+  const zoneSelect = element('select');
+  for (const zone of zones) {
+    const option = element('option', zone);
+    option.value = zone;
+    zoneSelect.append(option);
+  }
+  zoneSelect.value = existing?.timezone || zones[0];
+  form.append(daysField, ecovacsField('Time', timeInput), ecovacsField('Timezone', zoneSelect));
+  const kindSelect = element('select');
+  for (const [value, label] of [['full', 'Full clean'], ['rooms', 'Selected rooms'],
+    ['scenario', 'Saved scenario'], ['dock', 'Dock'], ['station', 'Station action']]) {
+    const option = element('option', label);
+    option.value = value;
+    kindSelect.append(option);
+  }
+  kindSelect.value = action.kind || 'full';
+  const extras = element('div', undefined, 'card-actions');
+  form.append(ecovacsField('Action', kindSelect), extras);
+  const suction = ecovacsSelect('suction', ECOVACS_SUCTIONS, action.suction || '');
+  const workMode = ecovacsSelect('work_mode', ECOVACS_WORK_MODES, action.work_mode || '');
+  for (const [select, current] of [[suction, action.suction || ''], [workMode, action.work_mode || '']]) {
+    const unset = element('option', 'Use current');
+    unset.value = '';
+    select.prepend(unset);
+    select.value = current;
+  }
+  const water = ecovacsPresetControl('Water', 'water', ECOVACS_WATER_PRESETS, 0, 50);
+  const passes = ecovacsPresetControl('Passes', 'passes', ECOVACS_PASS_PRESETS, 1, 3);
+  const roomToggles = element('div', undefined, 'ecovacs-rooms');
+  for (const room of ecovacsPage.rooms || []) {
+    const toggle = button(`${room.name} (${room.id})`, () => {
+      toggle.classList.toggle('selected', !toggle.classList.contains('selected'));
+      toggle.setAttribute('aria-pressed', String(toggle.classList.contains('selected')));
+    });
+    toggle.dataset.roomId = String(room.id);
+    toggle.classList.add('ecovacs-room-toggle');
+    if ((action.rooms || []).map(String).includes(String(room.id))) {
+      toggle.classList.add('selected');
+      toggle.setAttribute('aria-pressed', 'true');
+    } else toggle.setAttribute('aria-pressed', 'false');
+    roomToggles.append(toggle);
+  }
+  const scenarioSelect = element('select');
+  for (const scenario of ecovacsScenarios[service.id] || []) {
+    const option = element('option', scenario.name);
+    option.value = scenario.qcid;
+    scenarioSelect.append(option);
+  }
+  if (action.qcid) scenarioSelect.value = action.qcid;
+  const stationSelect = ecovacsSelect('station', ['empty', 'wash_mop', 'dry_mop'], action.station || 'empty');
+  stationSelect.value = action.station || 'empty';
+  const refreshExtras = () => {
+    extras.replaceChildren();
+    if (kindSelect.value === 'rooms') extras.append(roomToggles);
+    if (kindSelect.value === 'scenario') {
+      if ((ecovacsScenarios[service.id] || []).length) extras.append(ecovacsField('Scenario', scenarioSelect));
+      else extras.append(button('Load saved scenarios', () => loadEcovacsScenarios(service, extras).then(() => renderEcovacsSchedules(service))));
+    }
+    if (kindSelect.value === 'station') extras.append(ecovacsField('Station action', stationSelect));
+    if (kindSelect.value === 'full' || kindSelect.value === 'rooms') {
+      extras.append(ecovacsField('Suction', suction), ecovacsField('Work mode', workMode),
+        water.field, passes.field);
+    }
+  };
+  kindSelect.onchange = refreshExtras;
+  refreshExtras();
+  const actions = element('div', undefined, 'card-actions');
+  actions.append(button('Save schedule', async () => {
+    const days = [...dayToggles.querySelectorAll('.ecovacs-room-toggle.selected')]
+      .map(toggle => ECOVACS_SCHEDULE_DAYS.find(([, label]) => label === toggle.textContent)?.[0]).filter(Boolean);
+    const built = {kind: kindSelect.value};
+    if (kindSelect.value === 'full' || kindSelect.value === 'rooms') {
+      if (suction.value) built.suction = suction.value;
+      if (workMode.value) built.work_mode = workMode.value;
+      const waterValue = water.getValue();
+      if (waterValue === null) { $('#notice').textContent = 'Enter a Water value from 0 to 50 for Custom.'; return; }
+      const passesValue = passes.getValue();
+      if (passesValue === null) { $('#notice').textContent = 'Enter a Passes value from 1 to 3 for Custom.'; return; }
+      if (waterValue !== undefined) built.water = waterValue;
+      if (passesValue !== undefined) built.passes = passesValue;
+    }
+    if (kindSelect.value === 'rooms') {
+      built.rooms = [...roomToggles.querySelectorAll('.ecovacs-room-toggle.selected')].map(toggle => toggle.dataset.roomId);
+    }
+    if (kindSelect.value === 'scenario') built.qcid = scenarioSelect.value;
+    if (kindSelect.value === 'station') built.station = stationSelect.value;
+    try {
+      const result = await api('ecovacs/schedules', {
+        ...(existing ? {id: existing.id} : {}),
+        service_id: service.id,
+        name: nameInput.value.trim(), enabled: enabledInput.checked,
+        days, time: timeInput.value, timezone: zoneSelect.value, action: built,
+      });
+      if (result.error) throw new Error(result.error);
+      ecovacsScheduleEditing = null;
+      await loadEcovacsSchedules(service);
+    } catch (error) { $('#notice').textContent = error.message; }
+  }), button('Cancel', () => { ecovacsScheduleEditing = null; renderEcovacsSchedules(service); }));
+  form.append(actions);
+  form.onsubmit = event => event.preventDefault();
+  container.replaceChildren(element('h2', existing ? 'Edit schedule' : 'New schedule'), form);
+}
+
+const ecovacsPage = {serviceId: null, timer: null, mapTimer: null, request: 0, mapInFlight: false, cleaning: false, rooms: []};
 
 function ecovacsIsCleaning(value) {
   return value === 'CLEANING';
@@ -542,6 +782,8 @@ function ecovacsStat(label, value) {
 async function loadEcovacsPage() {
   const service = ecovacsService();
   if (!service || state.view !== 'ecovacs' || !state.session) return;
+  // Schedules are local state: load them even if the robot does not answer.
+  loadEcovacsSchedules(service).catch(() => {});
   const field = $('#ecovacs-device-field');
   const select = $('#ecovacs-device');
   const list = state.services.filter(item => item.kind === 'ecovacs');
@@ -584,6 +826,7 @@ function renderEcovacsPage(service, data) {
       totals.area != null ? ecovacsSqft(totals.area) : null, ecovacsDuration(totals.time)].filter(Boolean).join(' · ') || null),
     ecovacsStat('Error', stateData.error || 'None'));
   $('#ecovacs-stats').replaceChildren(stats);
+  ecovacsPage.rooms = data.rooms || [];
   $('#ecovacs-controls').replaceChildren(ecovacsControls(service, {
     status: 'online',
     options: {rooms: data.rooms || [], current_suction: stateData.suction || '', current_work_mode: stateData.work_mode || ''},
@@ -621,6 +864,7 @@ $('#ecovacs-map-refresh').onclick = () => loadEcovacsMap();
 $('#ecovacs-device').onchange = event => {
   ecovacsPage.serviceId = event.target.value || null;
   ecovacsPage.cleaning = false;
+  ecovacsScheduleEditing = null;
   stopEcovacsMapTimer();
   loadEcovacsPage().then(() => loadEcovacsMap());
 };
