@@ -21,6 +21,11 @@ function saveCollapsedGroups() {
     if (typeof localStorage !== 'undefined') localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...state.collapsedGroups]));
   } catch { /* storage unavailable: the in-memory set still survives re-renders */ }
 }
+// Shared animation guards: every graph animation pauses for reduced-motion
+// users and degrades to a static render when requestAnimationFrame is absent.
+const reducedMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const hasAnimationFrame = () => typeof requestAnimationFrame === 'function';
+
 function isGroupCollapsed(group) {
   return state.collapsedGroups.has(group);
 }
@@ -229,9 +234,14 @@ function render() {
       delete state.seriesAt[id];
     }
   }
+  for (const key of [...animatedSparklines]) if (!live.has(key.split(':')[0])) animatedSparklines.delete(key);
 }
 
-function sparkline(points) {
+// Sparklines draw on only the first time a given metric appears; later
+// refreshes rebuild the card with the final shape, so updates never replay
+// the entrance animation.
+const animatedSparklines = new Set();
+function sparkline(points, key) {
   const width = 120, height = 26, gutter = 30;
   const values = points.map(point => point[1]);
   let low = Math.min(...values), high = Math.max(...values);
@@ -256,6 +266,17 @@ function sparkline(points) {
   }
   const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
   line.setAttribute('points', coords.join(' '));
+  if (key && !animatedSparklines.has(key) && !reducedMotion() && typeof line.getTotalLength === 'function') {
+    animatedSparklines.add(key);
+    try {
+      const length = line.getTotalLength();
+      line.style.strokeDasharray = String(length);
+      line.style.strokeDashoffset = String(length);
+      line.classList.add('draw-on');
+      if (hasAnimationFrame()) requestAnimationFrame(() => { line.style.strokeDashoffset = '0'; });
+      else line.style.strokeDashoffset = '0';
+    } catch { /* no geometry yet: leave the line fully drawn */ }
+  }
   const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
   // Name the plotted window from the data itself so the label follows whatever
   // range the card requested (the live 15-minute window, not a hardcoded 24h).
@@ -617,7 +638,7 @@ function card(service) {
     }
     const metricId = (state.metrics?.[service.kind] || []).find(item => item.label === name)?.id;
     const points = state.series[service.id]?.[metricId];
-    if (points && points.length > 1) summary.append(sparkline(points));
+    if (points && points.length > 1) summary.append(sparkline(points, `${service.id}:${metricId || name}`));
     metric.append(element('dt', name), summary);
     metrics.append(metric);
   }
@@ -1142,6 +1163,7 @@ async function showSession() {
     emporia.device = '';
     emporia.drill = null;
     emporiaControlsKey = '';
+    emporiaChartAnimKey = '';
     pushUnraid({});
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
     for (const selector of ['#groups', '#emporia-chart', '#emporia-summary', '#emporia-circuits']) {
@@ -1300,8 +1322,9 @@ function createBannerCell(name, label, unit) {
   return {name, unit, cell, polyline, labels, value, scale: null};
 }
 
-function updateBannerCell(entry) {
-  const points = (unraidBuffers[entry.name] || []).filter(([stamp, value]) => Number.isFinite(stamp) && Number.isFinite(value));
+function updateBannerCell(entry, now = Date.now(), animate = false) {
+  const points = (unraidBuffers[entry.name] || []).filter(([stamp, value]) =>
+    Number.isFinite(stamp) && Number.isFinite(value) && now - stamp <= 60_000);
   if (!points.length) return;
   const {left, top} = BANNER_GEO;
   const plotW = BANNER_GEO.width - left - BANNER_GEO.right, plotH = BANNER_GEO.height - top - BANNER_GEO.bottom;
@@ -1319,13 +1342,45 @@ function updateBannerCell(entry) {
     entry.labels[2].textContent = entry.unit === '%' ? `${fmt(scale)}%` : `${fmt(scale)} ${entry.unit}`;
   }
   if (points.length > 1) {
-    const now = points[points.length - 1][0];
-    const coords = points.map(([stamp, value]) =>
+    // The window is anchored to wall-clock time, not the last sample, so the
+    // graph scrolls continuously between polls. Between polls the leading
+    // edge is a linear extrapolation from the last two samples, capped at
+    // one sample interval, so the line keeps moving instead of draining.
+    const plotted = [...points];
+    const [prevStamp, prevValue] = points.at(-2);
+    const [lastStamp, lastValue] = points.at(-1);
+    if (now > lastStamp && lastStamp > prevStamp) {
+      const fraction = Math.min(1, (now - lastStamp) / (lastStamp - prevStamp));
+      plotted.push([lastStamp + fraction * (lastStamp - prevStamp), lastValue + fraction * (lastValue - prevValue)]);
+    }
+    const coords = plotted.map(([stamp, value]) =>
       `${(left + plotW - ((now - stamp) / 60_000) * plotW).toFixed(1)},${(top + plotH - (Math.min(scale, Math.max(0, value)) / scale) * plotH).toFixed(1)}`);
     entry.polyline.setAttribute('points', coords.join(' '));
   }
-  const last = points[points.length - 1];
-  entry.value.textContent = entry.unit === '%' ? last[1].toFixed(1) + '%' : `${last[1].toFixed(1)} ${entry.unit}`;
+  if (!animate) {
+    const last = points[points.length - 1];
+    entry.value.textContent = entry.unit === '%' ? last[1].toFixed(1) + '%' : `${last[1].toFixed(1)} ${entry.unit}`;
+  }
+}
+
+// One frame loop for the whole banner; it repaints every visible cell from
+// the buffers, so polls only add data and the loop only moves time forward.
+let bannerRaf = null;
+function startBannerAnimation() {
+  if (bannerRaf !== null || reducedMotion() || !hasAnimationFrame()) return;
+  const tick = () => {
+    bannerRaf = requestAnimationFrame(tick);
+    if (document.hidden) return;
+    for (const [name] of BANNER_LABELS) {
+      const entry = bannerCells[name];
+      if (entry && (unraidBuffers[name] || []).length > 1) updateBannerCell(entry, Date.now(), true);
+    }
+  };
+  bannerRaf = requestAnimationFrame(tick);
+}
+function stopBannerAnimation() {
+  if (bannerRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bannerRaf);
+  bannerRaf = null;
 }
 
 // With every graph enabled the banner wraps onto several rows; the page's bottom padding
@@ -1349,6 +1404,8 @@ function renderBanner() {
     host.replaceChildren(...cells.map(([name]) => bannerCells[name].cell));
   }
   for (const [name] of cells) updateBannerCell(bannerCells[name]);
+  if (cells.length) startBannerAnimation();
+  else stopBannerAnimation();
 }
 
 // ---- Emporia history viewer: charts the Postgres sample history, not the Emporia cloud ----
@@ -1369,10 +1426,35 @@ const EMPORIA_CIRCUIT_COLORS = ['#58ddbf', '#ffc66e', '#64baff', '#ff88b5', '#c7
 const EMPORIA_WATT_FORMAT = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
 const EMPORIA_SAMPLE_TIME = new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit', second: '2-digit'});
 
+// Only the Vue Live view remembers which circuits are hidden, and only in this
+// browser. Keyed by device so each monitor restores its own selection.
+const EMPORIA_VUE_HIDDEN_KEY = 'labloom:emporia-vue-hidden-circuits';
+function loadEmporiaVueHidden(device) {
+  try {
+    if (typeof localStorage === 'undefined') return new Set();
+    const saved = JSON.parse(localStorage.getItem(EMPORIA_VUE_HIDDEN_KEY) || '{}');
+    const ids = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved[String(device || '')] : undefined;
+    return new Set(Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : []);
+  } catch { /* storage unavailable or corrupt: start with everything shown */ return new Set(); }
+}
+function saveEmporiaVueHidden(device, hidden) {
+  if (emporia.kind !== 'emporia_vue') return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    let saved = JSON.parse(localStorage.getItem(EMPORIA_VUE_HIDDEN_KEY) || '{}');
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {};
+    const key = String(device || '');
+    if (hidden.size) saved[key] = [...hidden];
+    else delete saved[key];
+    localStorage.setItem(EMPORIA_VUE_HIDDEN_KEY, JSON.stringify(saved));
+  } catch { /* storage unavailable: the in-memory set still survives re-renders */ }
+}
+
 function emporiaLiveSeries() {
   const deviceKey = JSON.stringify([emporia.kind, emporia.device]);
   if (!emporia.liveFilters.has(deviceKey)) {
-    emporia.liveFilters.set(deviceKey, {colors: new Map(), hidden: new Set()});
+    emporia.liveFilters.set(deviceKey, {colors: new Map(),
+      hidden: emporia.kind === 'emporia_vue' ? loadEmporiaVueHidden(emporia.device) : new Set()});
   }
   const filters = emporia.liveFilters.get(deviceKey);
   const circuits = [...emporia.liveCircuits].sort((a, b) => byName.compare(a.id, b.id));
@@ -1387,6 +1469,7 @@ function emporiaLiveSeries() {
     const name = emporia.kind === 'emporia_vue' ? 'Whole home' : 'Charging';
     series.unshift({id: 'power', name, color: '#b1bbff', points: emporia.live});
   }
+  saveEmporiaVueHidden(emporia.device, filters.hidden);
   return {series, hidden: filters.hidden};
 }
 
@@ -1455,6 +1538,11 @@ function emporiaLiveView(chart) {
   let series = [], circuits = [], visible = [], stamps = [], hidden = new Set();
   let xAt, yAt, lastLegend, activeStamp, pointerX;
   let keyboard = false;
+  // Live animation state: paths persist between frames and only their `d`
+  // is rewritten as wall-clock time scrolls the window; the y-scale and
+  // grid are rebuilt only when a new poll changes them.
+  let liveScale = null, liveGap = Infinity, lastScaleKey = '', liveRaf = null;
+  const lineNodes = new Map();
 
   function setCircuits(show) {
     for (const {id} of circuits) {
@@ -1543,24 +1631,100 @@ function emporiaLiveView(chart) {
     else showSample(stamps[Math.max(0, Math.min(stamps.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))]);
   };
 
+  function paintLive() {
+    if (!liveScale || !stamps.length) return;
+    const [min, max, step] = liveScale;
+    const now = Date.now() / 1000;
+    const start = now - EMPORIA_LIVE_MINUTES * 60;
+    xAt = stamp => Math.max(0, Math.min(100, (stamp - start) / (now - start) * 100));
+    yAt = watts => (max - watts) / (max - min) * 100;
+    const scaleKey = `${min},${max},${step}`;
+    if (scaleKey !== lastScaleKey) {
+      lastScaleKey = scaleKey;
+      lineNodes.clear();
+      svg.replaceChildren();
+      yTicks.replaceChildren();
+      for (let i = 0; i <= Math.round((max - min) / step); i++) {
+        const watts = min + step * i;
+        const y = yAt(watts);
+        const tick = element('span', EMPORIA_WATT_FORMAT.format(watts));
+        tick.style.top = `${y}%`;
+        yTicks.append(tick);
+        svg.append(emporiaLiveSvg('line', {x1: 0, x2: 100, y1: y, y2: y, class: 'emporia-grid'}));
+      }
+      for (const x of [0, 100 / 6, 200 / 6, 50, 400 / 6, 500 / 6, 100]) {
+        svg.append(emporiaLiveSvg('line', {x1: x, x2: x, y1: 0, y2: 100, class: 'emporia-live-grid'}));
+      }
+    }
+    const seen = new Set();
+    for (const {id, color, readingsAt} of visible) {
+      seen.add(id);
+      let node = lineNodes.get(id);
+      if (!node) {
+        node = emporiaLiveSvg('path', {stroke: color, class: 'emporia-live-line'});
+        lineNodes.set(id, node);
+      }
+      let path = '';
+      let previous = null;
+      for (const stamp of stamps) {
+        const watts = readingsAt.get(stamp);
+        if (watts === undefined) {
+          previous = null;
+          continue;
+        }
+        const xy = `${xAt(stamp).toFixed(3)} ${yAt(watts).toFixed(3)}`;
+        path += previous === null || stamp - previous > liveGap ? `M${xy}h0` : `L${xy}`;
+        previous = stamp;
+      }
+      node.setAttribute('d', path);
+      svg.append(node);
+    }
+    for (const [id, node] of lineNodes) if (!seen.has(id)) { node.remove(); lineNodes.delete(id); }
+    // The cursor follows the scrolling window; only rebuild the tooltip when
+    // the inspected sample actually changes.
+    if (pointerX !== undefined) {
+      const stamp = closestStamp(pointerX);
+      if (stamp !== activeStamp || cursor.hidden) showSample(stamp);
+      else cursor.style.left = `${xAt(stamp)}%`;
+    } else if (keyboard && activeStamp !== undefined) {
+      if (stamps.includes(activeStamp)) cursor.style.left = `${xAt(activeStamp)}%`;
+      else showSample(stamps[0]);
+    } else if (!cursor.hidden) showSample(undefined);
+  }
+
+  function startLiveAnimation() {
+    if (liveRaf !== null || reducedMotion() || !hasAnimationFrame()) return;
+    const tick = () => {
+      liveRaf = requestAnimationFrame(tick);
+      if (panel.isConnected === false || document.hidden || state.view !== 'emporia') return;
+      paintLive();
+    };
+    liveRaf = requestAnimationFrame(tick);
+  }
+  function stopLiveAnimation() {
+    if (liveRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(liveRaf);
+    liveRaf = null;
+  }
+
   function draw() {
+    // Legend toggles and All/Clear mutate `hidden` directly, so persist here
+    // as well as in emporiaLiveSeries().
+    saveEmporiaVueHidden(emporia.device, hidden);
     const legendKey = JSON.stringify(series.map(({id, name, color}) => [id, name, color]));
     if (lastLegend !== legendKey) {
       lastLegend = legendKey;
-      legend.replaceChildren(...series.map(({id, name, color}) => {
-        const toggle = button(name, () => {
-          if (hidden.has(id)) hidden.delete(id);
-          else hidden.add(id);
-          draw();
-        });
-        const check = element('span', '✓', 'emporia-live-check');
-        check.setAttribute('aria-hidden', 'true');
-        toggle.prepend(check);
-        toggle.style.setProperty('--circuit-color', color);
-        return toggle;
-      }));
+      legend.replaceChildren(...series.map(({id, name}) => button(name, () => {
+        if (hidden.has(id)) hidden.delete(id);
+        else hidden.add(id);
+        draw();
+      })));
     }
-    series.forEach(({id}, index) => legend.children[index].setAttribute('aria-pressed', !hidden.has(id)));
+    series.forEach(({id}, index) => {
+      const toggle = legend.children[index];
+      const shown = !hidden.has(id);
+      toggle.classList.toggle('selected', shown);
+      toggle.setAttribute('aria-pressed', String(shown));
+    });
     const shown = circuits.filter(({id}) => !hidden.has(id)).length;
     count.textContent = `${shown} of ${circuits.length} circuits shown`;
     count.hidden = filters.hidden = circuits.length === 0;
@@ -1573,6 +1737,9 @@ function emporiaLiveView(chart) {
     status.hidden = !graph.hidden;
     status.textContent = 'Select a circuit or Whole home to show power readings.';
     if (graph.hidden) {
+      stopLiveAnimation();
+      lineNodes.clear();
+      lastScaleKey = '';
       svg.replaceChildren();
       showSample(undefined);
       return;
@@ -1580,50 +1747,15 @@ function emporiaLiveView(chart) {
 
     stamps = [...new Set(series.flatMap(item => item.points.map(point => point.t)))].sort((a, b) => a - b);
     if (!stamps.length) {
+      stopLiveAnimation();
       showSample(undefined);
       return;
     }
     const intervals = stamps.slice(1).map((stamp, index) => stamp - stamps[index]).sort((a, b) => a - b);
-    const gap = intervals.length < 2 ? Infinity : 2.5 * intervals[Math.floor((intervals.length - 1) / 2)];
-    const now = Date.now() / 1000;
-    const start = now - EMPORIA_LIVE_MINUTES * 60;
-    const [min, max, step] = emporiaLiveScale(visible);
-    xAt = stamp => Math.max(0, Math.min(100, (stamp - start) / (now - start) * 100));
-    yAt = watts => (max - watts) / (max - min) * 100;
-
-    svg.replaceChildren();
-    yTicks.replaceChildren();
-    for (let i = 0; i <= Math.round((max - min) / step); i++) {
-      const watts = min + step * i;
-      const y = yAt(watts);
-      const tick = element('span', EMPORIA_WATT_FORMAT.format(watts));
-      tick.style.top = `${y}%`;
-      yTicks.append(tick);
-      svg.append(emporiaLiveSvg('line', {x1: 0, x2: 100, y1: y, y2: y, class: 'emporia-grid'}));
-    }
-    for (const x of [0, 100 / 6, 200 / 6, 50, 400 / 6, 500 / 6, 100]) {
-      svg.append(emporiaLiveSvg('line', {x1: x, x2: x, y1: 0, y2: 100, class: 'emporia-live-grid'}));
-    }
-    for (const {color, readingsAt} of visible) {
-      let path = '';
-      let previous = null;
-      for (const stamp of stamps) {
-        const watts = readingsAt.get(stamp);
-        if (watts === undefined) {
-          previous = null;
-          continue;
-        }
-        const xy = `${xAt(stamp).toFixed(3)} ${yAt(watts).toFixed(3)}`;
-        path += previous === null || stamp - previous > gap ? `M${xy}h0` : `L${xy}`;
-        previous = stamp;
-      }
-      svg.append(emporiaLiveSvg('path', {d: path, stroke: color, class: 'emporia-live-line'}));
-    }
-
-    if (pointerX !== undefined) showSample(closestStamp(pointerX));
-    else if (keyboard && activeStamp !== undefined) {
-      showSample(stamps.includes(activeStamp) ? activeStamp : stamps[0]);
-    } else showSample(undefined);
+    liveGap = intervals.length < 2 ? Infinity : 2.5 * intervals[Math.floor((intervals.length - 1) / 2)];
+    liveScale = emporiaLiveScale(visible);
+    paintLive();
+    startLiveAnimation();
   }
 
   return (readings, toggledOff) => {
@@ -1763,10 +1895,10 @@ function emporiaBarLabel(stamp, resolution) {
   return date.toLocaleDateString(undefined, resolution === 'MONTHS' ? {month: 'short'} : {month: 'short', day: 'numeric'});
 }
 
-function emporiaChart(buckets, resolution) {
+function emporiaChart(buckets, resolution, animate = false) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 960 300');
-  svg.setAttribute('class', 'emporia-svg');
+  svg.setAttribute('class', animate ? 'emporia-svg enter' : 'emporia-svg');
   svg.setAttribute('role', 'img');
   const order = emporiaCircuitTotals();
   const names = order.slice(0, 12).map(([name]) => name);
@@ -1822,6 +1954,7 @@ function emporiaChart(buckets, resolution) {
       rect.setAttribute('x', x); rect.setAttribute('width', barW);
       rect.setAttribute('y', y - height); rect.setAttribute('height', Math.max(height, 0.5));
       rect.setAttribute('fill', colors.get(name) || '#5a6178');
+      if (animate) rect.style.animationDelay = `${Math.min(index * 18, 450)}ms`;
       svg.append(rect);
       y -= height;
     }
@@ -1852,6 +1985,9 @@ function emporiaChart(buckets, resolution) {
 }
 
 let emporiaControlsKey = '';
+// History bars grow only when the view itself changes (kind, device, preset,
+// or drill), never on a 30-second refresh of the same window.
+let emporiaChartAnimKey = '';
 function renderEmporia() {
   const kinds = [...new Set(state.services.map(item => item.kind).filter(kind => kind in EMPORIA_LABELS))];
   if (!kinds.length) return;
@@ -1924,6 +2060,9 @@ function renderEmporia() {
   const totals = emporiaCircuitTotals();
   const total = totals.reduce((sum, [, kwh]) => sum + kwh, 0);
   const {resolution} = emporiaWindow();
+  const chartAnimKey = JSON.stringify([emporia.kind, emporia.device, emporia.preset, emporia.drill]);
+  const animateHistory = chartAnimKey !== emporiaChartAnimKey && !reducedMotion();
+  emporiaChartAnimKey = chartAnimKey;
   if (emporia.drill) {
     const date = new Date(emporia.drill.start);
     summary.append(document.createTextNode(resolution === 'HOURS'
@@ -1942,15 +2081,18 @@ function renderEmporia() {
   const empty = emporia.busy ? 'Loading…'
     : emporia.series.length ? `The history database holds ${emporia.series.length} ${emporia.series.length === 1 ? 'series' : 'series'} but no samples fall inside this window.`
     : 'No usage data for this window.';
-  chart.replaceChildren(...(buckets.length ? [emporiaChart(buckets, resolution)] : [element('p', empty, 'field-help')]));
+  chart.replaceChildren(...(buckets.length ? [emporiaChart(buckets, resolution, animateHistory)] : [element('p', empty, 'field-help')]));
   if (totals.length > 1) {
-    const list = element('div', undefined, 'circuit-list');
+    const list = element('div', undefined, animateHistory ? 'circuit-list enter' : 'circuit-list');
+    let fillIndex = 0;
     for (const [name, kwh] of totals) {
       const row = element('div', undefined, 'circuit-row');
       row.append(element('span', name, 'circuit-name'));
       const bar = element('span', undefined, 'circuit-bar');
       const fill = element('span', undefined, 'circuit-fill');
       fill.style.width = `${total > 0 ? (kwh / total) * 100 : 0}%`;
+      if (animateHistory) fill.style.animationDelay = `${Math.min(fillIndex * 30, 300)}ms`;
+      fillIndex++;
       bar.append(fill);
       row.append(bar, element('span', `${kwh.toFixed(1)} kWh · ${total > 0 ? ((kwh / total) * 100).toFixed(0) : 0}%`, 'circuit-total'));
       list.append(row);

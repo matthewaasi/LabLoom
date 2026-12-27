@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 process.env.TZ = 'America/Chicago';
+// One browser's localStorage, shared by every fresh dashboard() "page load".
+const browserStorage = new Map();
 
 function dashboard() {
   const elements = new Map();
@@ -25,7 +27,12 @@ function dashboard() {
     },
     body: {classList: {toggle() {}}}
   };
-  const context = vm.createContext({document, URLSearchParams, setInterval() {}, fetch: () => new Promise(() => {})});
+  const localStorage = {
+    getItem: key => browserStorage.has(key) ? browserStorage.get(key) : null,
+    setItem: (key, value) => browserStorage.set(key, String(value)),
+    removeItem: key => browserStorage.delete(key),
+  };
+  const context = vm.createContext({document, URLSearchParams, localStorage, setInterval() {}, fetch: () => new Promise(() => {})});
   vm.runInContext(source, context);
   return vm.runInContext(`
     render = renderEmporia = () => {};
@@ -151,6 +158,31 @@ test('live circuit colors and filters survive refreshed samples and stay scoped 
   app.setApi(async () => ({device_id: 'V2', circuits: [circuit('branch:2', 25)]}));
   await app.loadEmporia();
   assert.equal(app.emporiaLiveSeries().hidden.has('branch:2'), false);
+});
+
+test('vue live circuit choices survive a reload, but evse choices do not', async () => {
+  browserStorage.clear();
+  const circuit = (id, w) => ({id, name: id, points: [{t: 1, w}]});
+  const first = dashboard();
+  first.setApi(async () => ({device_id: 'V1', circuits: [circuit('branch:2', 40), circuit('branch:3', 20)]}));
+  await first.loadEmporia();
+  first.emporiaLiveSeries().hidden.add('branch:2');
+  first.emporiaLiveSeries();
+  // A fresh page load: new in-memory filters, same browser storage.
+  const second = dashboard();
+  second.setApi(async () => ({device_id: 'V1', circuits: [circuit('branch:2', 40), circuit('branch:3', 20)]}));
+  await second.loadEmporia();
+  assert.equal(second.emporiaLiveSeries().hidden.has('branch:2'), true);
+  assert.equal(second.emporiaLiveSeries().hidden.has('branch:3'), false);
+
+  second.state.services.push({id: 'evse', kind: 'emporia_evse', snapshot: {status: 'online'}});
+  second.emporia.kind = 'emporia_evse';
+  second.setApi(async () => ({device_id: 'E1', circuits: [circuit('branch:2', 25)]}));
+  await second.loadEmporia();
+  second.emporiaLiveSeries().hidden.add('branch:2');
+  second.emporiaLiveSeries();
+  second.emporia.liveFilters.clear();
+  assert.equal(second.emporiaLiveSeries().hidden.has('branch:2'), false);
 });
 
 test('drills use local exclusive calendar boundaries', () => {

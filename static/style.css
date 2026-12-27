@@ -145,6 +145,7 @@ body.banner-visible{--banner-gap:calc(var(--banner-h,5rem) + 1rem)}
 .manage-footer{margin-top:1.25rem}
 .spark{display:block;width:100%;height:26px;margin-top:.3rem;color:var(--accent)}
 .spark polyline{fill:none;stroke:currentColor;stroke-width:1.5;opacity:.85}
+.spark polyline.draw-on{transition:stroke-dashoffset .8s ease-out}
 .spark text{fill:var(--muted);font-size:8px}
 
 /* ---------- Dashboard (Overview) only: dense, wall-of-cards ---------- */
@@ -221,16 +222,19 @@ dialog fieldset .actions{margin-top:.5rem}
 .seg button.active{background:var(--accent);color:var(--accent-ink);font-weight:700}
 #emporia-chart{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:.8rem;box-shadow:var(--shadow-sm)}
 .emporia-svg{display:block;width:100%;height:auto}
+@keyframes bar-grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+.emporia-svg.enter rect:not(.emporia-hit){transform-box:fill-box;transform-origin:50% 100%;animation:bar-grow .45s ease-out both}
+@keyframes fill-grow{from{width:0}}
+.circuit-list.enter .circuit-fill{animation:fill-grow .5s ease-out both}
 .emporia-grid{stroke:var(--line);stroke-width:1}
 .emporia-live{padding:.5rem .8rem .7rem}
 .emporia-live-heading,.emporia-live-filters{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.6rem 1rem}
 .emporia-live-heading h2{font-size:1.1rem}
 .emporia-live-filters{margin-top:.75rem;padding-bottom:.9rem;border-bottom:1px solid var(--line)}
 .emporia-live-legend,.emporia-live-actions{display:flex;flex-wrap:wrap;gap:.45rem}
-.emporia-live-legend button{display:inline-flex;gap:.45rem;align-items:center;overflow-wrap:break-word;max-width:100%;text-align:left}
-.emporia-live-legend button[aria-pressed=false]{background:var(--panel);color:var(--muted)}
-.emporia-live-check{display:inline-grid;place-items:center;flex:0 0 1rem;height:1rem;border:1px solid var(--circuit-color);border-radius:3px;background:var(--circuit-color);color:#171a25;font-size:.75rem;font-weight:800}
-[aria-pressed=false] .emporia-live-check{background:transparent;color:transparent}
+.emporia-live-legend button{font-size:.83rem;padding:.32rem .55rem;overflow-wrap:break-word;max-width:100%;text-align:left}
+.emporia-live-legend button.selected{background:#7c3aed;color:#fff;border-color:transparent;font-weight:650}
+.emporia-live-legend button.selected:hover{background:#8b5cf6}
 .emporia-live-actions button:first-child{color:var(--accent)}
 .emporia-live-empty{padding:1.3rem 0 .5rem;text-align:center}
 .emporia-live-graph{padding-top:.8rem}
@@ -286,4 +290,9 @@ body.banner-visible .shell{padding-bottom:calc(var(--banner-h,5rem) + 1rem)}
   .two{display:block}
   #unraid-banner{left:0}
   .banner-graph{width:160px}
+}
+
+@media (prefers-reduced-motion: reduce){
+  .spark polyline.draw-on{transition:none}
+  .emporia-svg.enter rect:not(.emporia-hit),.circuit-list.enter .circuit-fill{animation:none}
 }
