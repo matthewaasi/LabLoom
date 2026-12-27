@@ -31,6 +31,7 @@ builders are pure and unit-tested; the session layer is exercised only
 with mocks in tests.
 """
 import asyncio
+import hashlib
 import hmac
 import inspect
 import re

@@ -381,5 +381,28 @@ class MapOutlineFixTests(unittest.TestCase):
         self.assertEqual(values['Component lifespan'], ['Brush 54.0%'])
 
 
+class SessionCacheTests(unittest.TestCase):
+    def test_cache_key_is_stable_and_password_sensitive(self):
+        # Regression: _cache_key must not raise NameError (hashlib was
+        # accidentally dropped from ecovacs.py imports, which broke every
+        # EcoVacs call before it reached the cloud).
+        key = ecovacs._cache_key('You@Example.com', 'secret')
+        self.assertEqual(key, ecovacs._cache_key('you@example.com', 'secret'))
+        self.assertNotEqual(key, ecovacs._cache_key('you@example.com', 'other'))
+        self.assertEqual(key[0], 'you@example.com')
+
+    def test_session_is_reused_for_the_same_account(self):
+        class FakeSession:
+            def __init__(self, email, password, device_id, country):
+                self.device_id = device_id
+                self.country = country
+
+        with patch('ecovacs._Session', FakeSession), patch.dict(ecovacs.SESSIONS, {}, clear=True):
+            first = ecovacs._session('you@example.com', 'secret', '', 'US')
+            second = ecovacs._session('you@example.com', 'secret', '', 'US')
+            self.assertIs(first, second)
+            self.assertEqual(len(ecovacs.SESSIONS), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
