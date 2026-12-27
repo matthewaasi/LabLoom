@@ -6,11 +6,20 @@
 
 A browser-configured dashboard for self-hosted services. Add, test, edit, group, and reorder cards from the dashboard. On the first visit, you can continue without a password or set an admin password. Integrations read metrics from the server, so your browser never needs the service credentials.
 
-## Unraid
+## Docker
 
 Build the Dockerfile from this checkout with `docker build -t labloom:local .`, or use the GHCR image after the repository's Container image workflow publishes it. For this project the intended image is `ghcr.io/matthewaasi/labloom:latest`. GHCR package visibility must permit whatever account pulls it.
 
-Under **Docker → Add Container** set the Repository to the image, use Bridge networking, map a free host port to container port **8080**, and map an appdata folder such as `/mnt/user/appdata/labloom` to **/data** with read/write access. The folder needs to be writable by UID/GID **1000:1000**. Open the mapped port on your Unraid host and choose **Continue without a password** or set a password of at least 12 characters. Use **Manage** to turn password protection on or off. In passwordless mode, anyone who can reach LabLoom can manage its integrations. Keep appdata private and back it up. Integration credentials are stored in the local state file. Keep passwordless installs on a trusted LAN. For password-protected installs behind a trusted HTTPS reverse proxy, set `LABLOOM_SECURE_COOKIE=1`.
+Run it with Docker on any host, for example:
+
+```bash
+docker run -d --name labloom \
+  -p 8080:8080 \
+  -v /path/to/labloom:/data \
+  ghcr.io/matthewaasi/labloom:latest
+```
+
+Map a free host port to container port **8080** and a data folder to **/data** with read/write access. The folder needs to be writable by UID/GID **1000:1000**. Open the mapped port and choose **Continue without a password** or set a password of at least 12 characters. Use **Manage** to turn password protection on or off. In passwordless mode, anyone who can reach LabLoom can manage its integrations. Keep the data folder private and back it up. Integration credentials are stored in the local state file. Keep passwordless installs on a trusted LAN. For password-protected installs behind a trusted HTTPS reverse proxy, set `LABLOOM_SECURE_COOKIE=1`.
 
 When you change a service address or relax TLS verification, re-enter its credentials before testing or saving. Changing a login name also requires the password again.
 
@@ -130,7 +139,7 @@ Library counts from Plex and the Arr integrations and qBittorrent free space ref
 
 **Manage** shows the same sections and card order as the overview, with edit controls on each card. Use **Edit dashboard order** to reveal Earlier/Later buttons for moving cards within their visible section. The **Dashboard Section** field accepts an existing section or a new name.
 
-For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or an Unraid port mapping, edit the suggested address before saving.
+For new integrations, LabLoom prefills the host from the address you opened in your browser and the integration's standard port. If you use a different host, a reverse proxy, or a port mapping, edit the suggested address before saving.
 
 Every downloader labels its active transfer count **Active downloads**, and cards in the Downloads section turn green while that count is above zero. A slskd card also shows **Unread messages** and turns cyan while any private message is unacknowledged.
 
