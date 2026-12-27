@@ -37,7 +37,6 @@ import inspect
 import re
 import secrets
 from threading import Lock, Thread
-from time import time
 
 SUCTIONS = ('quiet', 'normal', 'max', 'max_plus')
 WORK_MODES = ('vacuum_and_mop', 'vacuum', 'mop', 'mop_after_vacuum')
@@ -50,6 +49,22 @@ REFRESH_TIMEOUT = 30
 
 class EcoVacsError(ValueError):
     """An EcoVacs sign-in, session, or command failure safe to show on a card."""
+
+
+class VerificationRequired(EcoVacsError):
+    """The stable device ID still needs a one-time email-code verification."""
+
+    verification_required = True
+
+
+def stable_device_id(email, country=DEFAULT_COUNTRY):
+    """Deterministic client device ID for an account.
+
+    Ecovacs trusts a device ID after a one-time email verification, so the
+    ID must be identical on every connect. A random ID (as generated from
+    the current time) would re-trigger verification on every session.
+    """
+    return hashlib.md5(f'labloom:{country.upper()}:{email.strip().lower()}'.encode()).hexdigest()
 
 
 def _area_ids(area_ids):
@@ -306,7 +321,8 @@ class _Session:
 
     async def _connect(self):
         aiohttp, ApiClient, Authenticator, create_rest_config, Device, MqttClient, create_mqtt_config, md5 = _imports()
-        device_id = md5(str(time()) + self.email)
+        from deebot_client.exceptions import DeviceVerificationRequiredError
+        device_id = stable_device_id(self.email, self.country)
         session = aiohttp.ClientSession()
         try:
             rest = create_rest_config(session, device_id=device_id, alpha_2_country=self.country)
@@ -320,6 +336,11 @@ class _Session:
             self._device = device
             self._subscribe(device)
             self.connected = True
+        except DeviceVerificationRequiredError as error:
+            await session.close()
+            raise VerificationRequired(
+                'EcoVacs needs to verify this device once. Enter the code emailed '
+                'to your account to finish sign-in.') from error
         except EcoVacsError:
             await session.close()
             raise
@@ -601,3 +622,76 @@ def for_record(record):
     """Resolve (email, password, device_id, country) from a saved service record."""
     return (record.get('email', ''), record.get('password', ''), record.get('device_id', ''),
             (record.get('country') or DEFAULT_COUNTRY).upper())
+
+
+def _run_once(coro):
+    """Run a one-shot coroutine on a throwaway event loop thread."""
+    loop = asyncio.new_event_loop()
+
+    def _runner():
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+
+    thread = Thread(target=_runner, daemon=True)
+    thread.start()
+    try:
+        return asyncio.run_coroutine_threadsafe(coro, loop).result(REFRESH_TIMEOUT)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+
+
+async def _authenticator_for(email, password, country):
+    aiohttp, _, Authenticator, create_rest_config, _, _, _, md5 = _imports()
+    session = aiohttp.ClientSession()
+    try:
+        rest = create_rest_config(session, device_id=stable_device_id(email, country),
+                                  alpha_2_country=country)
+        return session, Authenticator(rest, email, md5(password))
+    except Exception:
+        await session.close()
+        raise
+
+
+async def _request_verification_async(email, password, country):
+    session, authenticator = await _authenticator_for(email, password, country)
+    try:
+        await authenticator.request_device_verification_code()
+    finally:
+        await session.close()
+
+
+async def _verify_device_async(email, password, code, country):
+    session, authenticator = await _authenticator_for(email, password, country)
+    try:
+        await authenticator.verify_device(code)
+    finally:
+        await session.close()
+
+
+def request_verification(email, password, country=DEFAULT_COUNTRY):
+    """Email a one-time code for the stable device ID (no session is kept)."""
+    if not email or not password:
+        raise EcoVacsError('Enter the EcoVacs account email and password first.')
+    try:
+        _run_once(_request_verification_async(email, password, country))
+    except EcoVacsError:
+        raise
+    except Exception as error:
+        raise EcoVacsError(f'Could not request a verification code ({type(error).__name__}). '
+                           'Check the account email and password.') from error
+
+
+def verify_device(email, password, code, country=DEFAULT_COUNTRY):
+    """Complete the one-time device verification with the emailed code."""
+    if not (code or '').strip():
+        raise EcoVacsError('Enter the verification code from your email.')
+    if not email or not password:
+        raise EcoVacsError('Enter the EcoVacs account email and password first.')
+    try:
+        _run_once(_verify_device_async(email, password, code.strip(), country))
+    except EcoVacsError:
+        raise
+    except Exception as error:
+        raise EcoVacsError(f'The verification code was not accepted ({type(error).__name__}). '
+                           'Check the code and try again.') from error

@@ -653,6 +653,7 @@ function fields() {
   }));
   if (editing?.kind === kind) showLibraries(editing.snapshot?.options?.libraries);
   $('#test-result').textContent = '';
+  $('#ecovacs-verify').hidden = true;
 }
 
 function showLibraries(libraries = []) {
@@ -685,7 +686,7 @@ function values() {
 
 $('#kind').onchange = fields;
 $('#close').onclick = () => editor.close();
-$('#test').onclick = async () => {
+async function runTest() {
   if (!form.reportValidity()) return;
   const status = $('#test-result');
   status.textContent = 'Checking connection…';
@@ -701,10 +702,36 @@ $('#test').onclick = async () => {
         .map(([name]) => `${name}${result.notes?.[name] ? ` (${result.notes[name]})` : ''}`).join('; ');
     }
     status.textContent = text;
+    $('#ecovacs-verify').hidden = !(result.verification_required && $('#kind').value === 'ecovacs');
   } catch (error) {
     status.textContent = error.message;
   } finally {
     $('#test').disabled = false;
+  }
+}
+$('#test').onclick = runTest;
+$('#verify-request').onclick = async () => {
+  const status = $('#test-result');
+  status.textContent = 'Requesting a verification code…';
+  try {
+    const result = await api('ecovacs/verify', {action: 'request', ...values()});
+    if (result.error) throw new Error(result.error);
+    status.textContent = result.message || 'Verification code sent. Check your email.';
+  } catch (error) {
+    status.textContent = error.message;
+  }
+};
+$('#verify-submit').onclick = async () => {
+  const status = $('#test-result');
+  status.textContent = 'Verifying…';
+  try {
+    const result = await api('ecovacs/verify', {action: 'verify', code: $('#verify-code').value, ...values()});
+    if (result.error) throw new Error(result.error);
+    status.textContent = result.message || 'Device verified.';
+    $('#ecovacs-verify').hidden = true;
+    await runTest();
+  } catch (error) {
+    status.textContent = error.message;
   }
 };
 form.onsubmit = async event => {

@@ -404,5 +404,81 @@ class SessionCacheTests(unittest.TestCase):
             self.assertEqual(len(ecovacs.SESSIONS), 1)
 
 
+class DeviceVerificationTests(unittest.TestCase):
+    def test_stable_device_id_is_deterministic_and_account_scoped(self):
+        self.assertEqual(ecovacs.stable_device_id('You@Example.com', 'US'),
+                         ecovacs.stable_device_id('you@example.com', 'us'))
+        self.assertNotEqual(ecovacs.stable_device_id('you@example.com', 'US'),
+                            ecovacs.stable_device_id('other@example.com', 'US'))
+        self.assertNotEqual(ecovacs.stable_device_id('you@example.com', 'US'),
+                            ecovacs.stable_device_id('you@example.com', 'DE'))
+
+    def test_connect_surfaces_verification_required(self):
+        class DeviceVerificationRequiredError(Exception):
+            pass
+
+        class FakeApiClient:
+            def __init__(self, authenticator):
+                pass
+
+            async def get_devices(self):
+                raise DeviceVerificationRequiredError('1013')
+
+        class FakeSession:
+            async def close(self):
+                pass
+
+        class FakeAuthenticator:
+            def __init__(self, rest, email, password_hash):
+                pass
+
+        fake_imports = (types.SimpleNamespace(ClientSession=lambda: FakeSession()),
+                        FakeApiClient, FakeAuthenticator, lambda *a, **k: object(),
+                        object, object, object, lambda text: 'hash')
+        exceptions_module = types.ModuleType('deebot_client.exceptions')
+        exceptions_module.DeviceVerificationRequiredError = DeviceVerificationRequiredError
+        session = object.__new__(ecovacs._Session)
+        session.email, session.password, session.country = 'you@example.com', 'secret', 'US'
+        with patch('ecovacs._imports', return_value=fake_imports), \
+             patch.dict(sys.modules, {'deebot_client.exceptions': exceptions_module}):
+            with self.assertRaises(ecovacs.VerificationRequired) as caught:
+                asyncio.run(session._connect())
+        self.assertTrue(caught.exception.verification_required)
+
+    def test_request_and_verify_use_the_stable_device_id(self):
+        seen = {}
+
+        class FakeAuthenticator:
+            def __init__(self, rest, email, password_hash):
+                seen['email'] = email
+
+            async def request_device_verification_code(self):
+                seen['requested'] = True
+
+            async def verify_device(self, code):
+                seen['verified'] = code
+
+        class FakeSession:
+            async def close(self):
+                pass
+
+        def fake_create_rest_config(session, *, device_id, alpha_2_country):
+            seen['device_id'] = device_id
+            seen['country'] = alpha_2_country
+            return object()
+
+        fake_imports = (types.SimpleNamespace(ClientSession=lambda: FakeSession()),
+                        object, FakeAuthenticator, fake_create_rest_config, object, object, object,
+                        lambda text: 'hash')
+        with patch('ecovacs._imports', return_value=fake_imports):
+            ecovacs.request_verification('you@example.com', 'secret', 'US')
+            ecovacs.verify_device('you@example.com', 'secret', ' 123456 ', 'US')
+        self.assertEqual(seen['device_id'], ecovacs.stable_device_id('you@example.com', 'US'))
+        self.assertTrue(seen['requested'])
+        self.assertEqual(seen['verified'], '123456')
+        with self.assertRaises(ecovacs.EcoVacsError):
+            ecovacs.verify_device('you@example.com', 'secret', ' ', 'US')
+
+
 if __name__ == '__main__':
     unittest.main()

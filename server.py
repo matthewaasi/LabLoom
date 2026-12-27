@@ -38,7 +38,7 @@ import updates
 from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '3.0.2'
+VERSION = '3.0.3'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -318,6 +318,9 @@ def snapshot(record, raw=None, runtime=None):
         message = 'The service did not return JSON. Check the base URL.'
     except ValueError as error:
         message = str(error)
+        if getattr(error, 'verification_required', False):
+            return {'status': 'error', 'error': safe_message(record, message),
+                    'verification_required': True, 'checked': time.time()}
     except (OSError, TimeoutError):
         message = 'Could not reach the service. Check the host, port, and Docker network.'
     except Exception:
@@ -777,6 +780,29 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {'error': 'The robot did not answer the command. Try again shortly.'})
             CACHE.pop(record['id'], None)
             return self.respond(200, {'ok': True, 'message': message})
+        if path == '/api/ecovacs/verify':
+            with LOCK:
+                record = next((item for item in STATE['services'] if item['id'] == data.get('id')), None)
+            if record and record['kind'] not in ECOVACS:
+                return self.respond(404, {'error': 'EcoVacs integration not found.'})
+            email = record['email'] if record else str(data.get('email') or '').strip()
+            password = record['password'] if record else str(data.get('password') or '')
+            country = (record.get('country') if record else data.get('country') or 'US').upper()
+            action = data.get('action')
+            try:
+                if action == 'request':
+                    ecovacs.request_verification(email, password, country)
+                    return self.respond(200, {'ok': True, 'message': 'Verification code sent. Check your email.'})
+                if action == 'verify':
+                    ecovacs.verify_device(email, password, str(data.get('code') or ''), country)
+                    if record:
+                        CACHE.pop(record['id'], None)
+                    return self.respond(200, {'ok': True, 'message': 'Device verified. Testing the connection again…'})
+            except ValueError as error:
+                return self.respond(200, {'error': safe_message(record or {}, str(error))})
+            except Exception:
+                return self.respond(200, {'error': 'EcoVacs did not answer the verification request. Try again shortly.'})
+            return self.respond(400, {'error': 'Choose a verification action.'})
         if path == '/api/updates/check':
             if not has_ecovacs():
                 return self.respond(200, {'enabled': False, 'packages': [], 'visible': [], 'has_update': False})
