@@ -328,6 +328,7 @@ class _Session:
         try:
             rest = create_rest_config(session, device_id=device_id, alpha_2_country=self.country)
             authenticator = Authenticator(rest, self.email, md5(self.password))
+            _install_login2(authenticator, self.password)
             devices = await ApiClient(authenticator).get_devices()
             picked = self._pick_device(devices)
             self.device_name = picked.api.get('nick') or picked.api.get('name') or picked.api.get('did', '')
@@ -642,30 +643,234 @@ def _run_once(coro):
         thread.join(timeout=5)
 
 
+# --- login2 risk-verification patch -------------------------------------
+# Since late November 2026 the device-verification flow deebot-client 18.x
+# implements no longer works: ``user/sendEmailVerifyCode`` with
+# ``EMAIL_VERIFY_DEVICE`` answers failure code 0003 ("Parameter error") for
+# every account, so no code is ever sent (home-assistant/core#194725,
+# DeebotUniverse/client.py#2053). The current Ecovacs app logs in through
+# ``v2/user/login2`` instead: an unknown device answers ``HIGH_RISK`` with a
+# ``riskTicket``, the code is requested as ``EMAIL_LOGIN_RISK_CHECK`` (which
+# answers a ``verifyId``), and checked with ``v2/user/loginByRiskVerify``.
+# Until that flow ships in deebot-client (DeebotUniverse/client.py#2114),
+# this patch installs it on one Authenticator instance at a time, reusing
+# the library's own encryption, signing and response handling, exactly as
+# Home Assistant's temporary login2 backport does. China keeps the library
+# login: the app's login2 there was not looked at.
+_LOGIN2_APP_VERSION = '3.16.1'
+_LOGIN2_V2_PATH_FORMAT = ('/v2/private/{country}/{lang}/{deviceId}/{appCode}/{appVersion}'
+                          '/{channel}/{deviceType}/{endpoint}')
+# Signed with the same client key/secret the library uses for private APIs.
+_LOGIN2_CLIENT_KEY = '1520391301804'
+_LOGIN2_CLIENT_SECRET = '6c319b2a5cd3e66e39159c2e28f2fce9'
+_LOGIN2_PREFIX = '_AuthClient__'
+_LOGIN2_REQUIRED = (f'{_LOGIN2_PREFIX}encrypt_account', f'{_LOGIN2_PREFIX}sign',
+                    f'{_LOGIN2_PREFIX}request_metadata', f'{_LOGIN2_PREFIX}do_auth_response',
+                    f'{_LOGIN2_PREFIX}expect_dict', f'{_LOGIN2_PREFIX}call_private_api',
+                    f'{_LOGIN2_PREFIX}complete_login', 'login',
+                    'request_device_verification_code', 'verify_device')
+
+
+def _install_login2(authenticator, password):
+    """Switch one Authenticator to the app's login2 risk-verification flow.
+
+    Returns the shared risk state (``{'ticket': ..., 'verify_id': ...}``)
+    the patched methods fill in, or None when the patch does not apply
+    (no ``_auth_client`` to patch, or a China account). Raises EcoVacsError
+    when the installed deebot-client lacks the internals the patch needs.
+    """
+    client = getattr(authenticator, '_auth_client', None)
+    if client is None:
+        return None
+    try:
+        from deebot_client.authentication import _AuthClient
+        from deebot_client.const import COUNTRY_CHINA
+        from deebot_client.exceptions import (AuthenticationError,
+                                              DeviceVerificationRequiredError,
+                                              InvalidAuthenticationError)
+        from urllib.parse import urljoin
+    except ImportError:
+        return None
+    if getattr(getattr(client, '_config', None), 'country', None) == COUNTRY_CHINA:
+        return None
+    missing = [name for name in _LOGIN2_REQUIRED if not hasattr(_AuthClient, name)]
+    if missing:
+        raise EcoVacsError(
+            'The installed deebot-client does not support EcoVacs device '
+            f'verification (missing: {", ".join(missing)}). Update LabLoom and try again.')
+
+    def private(name):
+        return getattr(client, f'{_LOGIN2_PREFIX}{name}')
+
+    library_request_code = client.request_device_verification_code
+    library_verify_device = client.verify_device
+    state = {'ticket': None, 'verify_id': None}
+
+    async def call_v2(endpoint, params):
+        meta = {**client._meta, 'appVersion': _LOGIN2_APP_VERSION}
+        url = urljoin(client._config.login_url,
+                      _LOGIN2_V2_PATH_FORMAT.format(endpoint=endpoint, **meta))
+        signed = private('sign')({**params, **private('request_metadata')()}, meta,
+                                 _LOGIN2_CLIENT_KEY, _LOGIN2_CLIENT_SECRET)
+        return await private('do_auth_response')(url, signed)
+
+    async def encrypt(value):
+        return await private('encrypt_account')(value)
+
+    async def login():
+        response = await call_v2('user/login2', {
+            'encryptAccount': await encrypt(client._account_id),
+            'encryptPwd': await encrypt(password),
+        })
+        data = private('expect_dict')(response, 'Invalid login2 response')
+        result = data.get('loginResult')
+        if result == 'HIGH_RISK':
+            if not isinstance(ticket := data.get('riskTicket'), str):
+                raise AuthenticationError('EcoVacs requires verification but sent no risk ticket.')
+            state['ticket'] = ticket
+            state['verify_id'] = None
+            raise DeviceVerificationRequiredError(f"Login verification required ({data.get('loginRiskScene')})")
+        if result != 'SUCCESS':
+            raise InvalidAuthenticationError(f'Login rejected ({result})')
+        return await private('complete_login')(data, 'Invalid login2 response')
+
+    async def request_device_verification_code():
+        if state['ticket'] is None:
+            await library_request_code()
+            return
+        response = await private('call_private_api')('user/sendEmailVerifyCode', {
+            'encryptEmail': await encrypt(client._account_id),
+            'verifyType': 'EMAIL_LOGIN_RISK_CHECK',
+            'supportChar': 'N',
+            'isForce': 'N',
+        })
+        if isinstance(response, dict) and isinstance(verify_id := response.get('verifyId'), str):
+            state['verify_id'] = verify_id
+            return
+        raise AuthenticationError('Invalid risk verification response')
+
+    async def verify_device(verification_code):
+        ticket, verify_id = state['ticket'], state['verify_id']
+        if ticket is None or verify_id is None:
+            return await library_verify_device(verification_code)
+        response = await call_v2('user/loginByRiskVerify', {
+            'riskTicket': ticket,
+            'encryptEmail': await encrypt(client._account_id),
+            'verifyId': verify_id,
+            'verifyCode': verification_code.strip(),
+        })
+        credentials = await private('complete_login')(response, 'Invalid loginByRiskVerify response')
+        state['ticket'] = state['verify_id'] = None
+        return credentials
+
+    client.login = login
+    client.request_device_verification_code = request_device_verification_code
+    client.verify_device = verify_device
+    return state
+
+
+def _is_verification_required(error):
+    # Matched by name: deebot-client is imported lazily and fakes in tests
+    # raise a stand-in class with the same name.
+    return type(error).__name__ == 'DeviceVerificationRequiredError'
+
+
+# Risk-check state from a successful "Email me a code" request, so the
+# later "Verify code" click (a separate request with a fresh authenticator
+# and event loop) can finish the same login2 risk check instead of
+# re-running it. Keyed by (password fingerprint, country); values are
+# (state, timestamp). Pending state is never written to disk.
+PENDING_VERIFICATIONS = {}
+PENDING_VERIFICATION_TTL = 900
+
+
+def _pending_key(email, password, country):
+    return (_cache_key(email, password), _normalize_country(country))
+
+
+def _store_pending(key, state):
+    with LOCK:
+        PENDING_VERIFICATIONS[key] = (dict(state), time.time())
+
+
+def _get_pending(key):
+    with LOCK:
+        entry = PENDING_VERIFICATIONS.get(key)
+        if entry is None:
+            return None
+        state, when = entry
+        if time.time() - when > PENDING_VERIFICATION_TTL:
+            PENDING_VERIFICATIONS.pop(key, None)
+            return None
+        return dict(state)
+
+
+def _clear_pending(key):
+    with LOCK:
+        PENDING_VERIFICATIONS.pop(key, None)
+
+
 async def _authenticator_for(email, password, country):
     aiohttp, _, Authenticator, create_rest_config, _, _, _, md5 = _imports()
     session = aiohttp.ClientSession()
     try:
         rest = create_rest_config(session, device_id=stable_device_id(email, country),
                                   alpha_2_country=country)
-        return session, Authenticator(rest, email, md5(password))
+        authenticator = Authenticator(rest, email, md5(password))
+        state = _install_login2(authenticator, password)
+        return session, authenticator, state
     except Exception:
         await session.close()
         raise
 
 
 async def _request_verification_async(email, password, country):
-    session, authenticator = await _authenticator_for(email, password, country)
+    session, authenticator, state = await _authenticator_for(email, password, country)
     try:
+        try:
+            await authenticator.authenticate()
+        except Exception as error:
+            if not _is_verification_required(error):
+                raise
+            # HIGH_RISK (or a legacy 1013): the risk ticket is now held by
+            # this authenticator, so the code request uses the same one.
+        else:
+            # Login succeeded without a code: the device is already trusted.
+            return
         await authenticator.request_device_verification_code()
+        if state is not None and state.get('verify_id'):
+            _store_pending(_pending_key(email, password, country), state)
     finally:
         await session.close()
 
 
 async def _verify_device_async(email, password, code, country):
-    session, authenticator = await _authenticator_for(email, password, country)
+    key = _pending_key(email, password, country)
+    pending = _get_pending(key)
+    session, authenticator, state = await _authenticator_for(email, password, country)
     try:
-        await authenticator.verify_device(code)
+        if pending and state is not None:
+            # Finish the risk check started by "Email me a code".
+            state['ticket'] = pending.get('ticket')
+            state['verify_id'] = pending.get('verify_id')
+            await authenticator.verify_device(code)
+            _clear_pending(key)
+            return
+        if state is None:
+            # Legacy / China flow: the library's own verifyDevice path.
+            await authenticator.verify_device(code)
+            return
+        # No pending risk check (restart, expiry, or an older request):
+        # a fresh login decides whether a code is needed at all.
+        try:
+            await authenticator.authenticate()
+        except Exception as error:
+            if _is_verification_required(error):
+                raise EcoVacsError(
+                    'Request a verification code first, then enter the code '
+                    'from the newest email.') from error
+            raise
+        _clear_pending(key)
     finally:
         await session.close()
 

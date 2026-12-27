@@ -448,9 +448,16 @@ class DeviceVerificationTests(unittest.TestCase):
     def test_request_and_verify_use_the_stable_device_id(self):
         seen = {}
 
+        class DeviceVerificationRequiredError(Exception):
+            pass
+
         class FakeAuthenticator:
             def __init__(self, rest, email, password_hash):
                 seen['email'] = email
+
+            async def authenticate(self):
+                seen['authenticated'] = True
+                raise DeviceVerificationRequiredError('1013')
 
             async def request_device_verification_code(self):
                 seen['requested'] = True
@@ -474,6 +481,7 @@ class DeviceVerificationTests(unittest.TestCase):
             ecovacs.request_verification('you@example.com', 'secret', 'US')
             ecovacs.verify_device('you@example.com', 'secret', ' 123456 ', 'US')
         self.assertEqual(seen['device_id'], ecovacs.stable_device_id('you@example.com', 'US'))
+        self.assertTrue(seen['authenticated'])
         self.assertTrue(seen['requested'])
         self.assertEqual(seen['verified'], '123456')
         with self.assertRaises(ecovacs.EcoVacsError):
@@ -569,9 +577,15 @@ class VerificationRetryTests(unittest.TestCase):
         # ClientConnectorDNSError on every verification request.
         seen = {}
 
+        class DeviceVerificationRequiredError(Exception):
+            pass
+
         class FakeAuthenticator:
             def __init__(self, rest, email, password_hash):
                 pass
+
+            async def authenticate(self):
+                raise DeviceVerificationRequiredError('1013')
 
             async def request_device_verification_code(self):
                 pass
@@ -592,6 +606,213 @@ class VerificationRetryTests(unittest.TestCase):
             ecovacs.request_verification('you@example.com', 'secret', '')
         self.assertEqual(seen['country'], 'US')
         self.assertEqual(seen['device_id'], ecovacs.stable_device_id('you@example.com', 'US'))
+
+
+class Login2PatchTests(unittest.TestCase):
+    """The login2 risk-verification patch on a fake _AuthClient."""
+
+    def setUp(self):
+        from unittest.mock import AsyncMock, Mock
+
+        class AuthenticationError(Exception):
+            pass
+
+        class DeviceVerificationRequiredError(Exception):
+            pass
+
+        class InvalidAuthenticationError(Exception):
+            pass
+
+        class _AuthClient:
+            def _AuthClient__encrypt_account(self, value):
+                pass
+
+            def _AuthClient__sign(self, *args):
+                pass
+
+            def _AuthClient__request_metadata(self):
+                pass
+
+            def _AuthClient__do_auth_response(self, *args):
+                pass
+
+            def _AuthClient__expect_dict(self, *args):
+                pass
+
+            def _AuthClient__call_private_api(self, *args):
+                pass
+
+            def _AuthClient__complete_login(self, *args):
+                pass
+
+            async def login(self):
+                pass
+
+            async def request_device_verification_code(self):
+                pass
+
+            async def verify_device(self, code):
+                pass
+
+        auth_module = types.ModuleType('deebot_client.authentication')
+        auth_module._AuthClient = _AuthClient
+        const_module = types.ModuleType('deebot_client.const')
+        const_module.COUNTRY_CHINA = 'CN'
+        exceptions_module = types.ModuleType('deebot_client.exceptions')
+        exceptions_module.AuthenticationError = AuthenticationError
+        exceptions_module.DeviceVerificationRequiredError = DeviceVerificationRequiredError
+        exceptions_module.InvalidAuthenticationError = InvalidAuthenticationError
+        self.modules = {'deebot_client.authentication': auth_module,
+                        'deebot_client.const': const_module,
+                        'deebot_client.exceptions': exceptions_module}
+        self.client = types.SimpleNamespace(
+            _account_id='you@example.com',
+            _config=types.SimpleNamespace(country='us', login_url='https://example.test/'),
+            _meta={'country': 'us', 'lang': 'EN', 'deviceId': 'device-id',
+                   'appCode': 'global_e', 'appVersion': '3.14.0',
+                   'channel': 'google_play', 'deviceType': '1'})
+        self.client._AuthClient__encrypt_account = AsyncMock(
+            side_effect=lambda value: f'encrypted:{value}')
+        self.client._AuthClient__sign = Mock(side_effect=lambda params, *_: params)
+        self.client._AuthClient__request_metadata = Mock(return_value={'timestamp': '1'})
+        self.client._AuthClient__do_auth_response = AsyncMock()
+        self.client._AuthClient__expect_dict = Mock(side_effect=lambda response, _: response)
+        self.client._AuthClient__call_private_api = AsyncMock()
+        self.client._AuthClient__complete_login = AsyncMock(return_value='credentials')
+        self.original_login = self.client.login = AsyncMock(return_value='old')
+        self.original_request = self.client.request_device_verification_code = AsyncMock()
+        self.original_verify = self.client.verify_device = AsyncMock(return_value='old')
+
+    def install(self):
+        with patch.dict(sys.modules, self.modules):
+            return ecovacs._install_login2(types.SimpleNamespace(_auth_client=self.client), 'secret')
+
+    def test_high_risk_then_request_then_verify(self):
+        self.client._AuthClient__do_auth_response.side_effect = [
+            {'loginResult': 'HIGH_RISK', 'riskTicket': 'ticket', 'loginRiskScene': 'NEW_DEVICE'},
+            {'uid': 'user', 'accessToken': 'token'}]
+        self.client._AuthClient__call_private_api.return_value = {'verifyId': 'verify-id'}
+        state = self.install()
+        with self.assertRaises(self.modules['deebot_client.exceptions'].DeviceVerificationRequiredError):
+            asyncio.run(self.client.login())
+        self.assertEqual(state['ticket'], 'ticket')
+        asyncio.run(self.client.request_device_verification_code())
+        self.client._AuthClient__call_private_api.assert_awaited_once_with(
+            'user/sendEmailVerifyCode',
+            {'encryptEmail': 'encrypted:you@example.com', 'verifyType': 'EMAIL_LOGIN_RISK_CHECK',
+             'supportChar': 'N', 'isForce': 'N'})
+        self.assertEqual(state['verify_id'], 'verify-id')
+        result = asyncio.run(self.client.verify_device(' 123456 '))
+        self.assertEqual(result, 'credentials')
+        last_call = self.client._AuthClient__do_auth_response.await_args_list[-1]
+        self.assertIn('loginByRiskVerify', last_call.args[0])
+        self.assertEqual(last_call.args[1]['verifyCode'], '123456')
+        self.assertEqual(last_call.args[1]['riskTicket'], 'ticket')
+        self.assertEqual(last_call.args[1]['verifyId'], 'verify-id')
+        self.assertIsNone(state['ticket'])
+
+    def test_login2_success(self):
+        self.client._AuthClient__do_auth_response.return_value = {
+            'loginResult': 'SUCCESS', 'uid': 'user', 'accessToken': 'token'}
+        self.install()
+        self.assertEqual(asyncio.run(self.client.login()), 'credentials')
+        self.client._AuthClient__complete_login.assert_awaited_once()
+
+    def test_login2_rejected(self):
+        self.client._AuthClient__do_auth_response.return_value = {'loginResult': 'FAIL'}
+        self.install()
+        with self.assertRaises(self.modules['deebot_client.exceptions'].InvalidAuthenticationError):
+            asyncio.run(self.client.login())
+
+    def test_missing_verify_id_is_an_error(self):
+        self.client._AuthClient__do_auth_response.return_value = {
+            'loginResult': 'HIGH_RISK', 'riskTicket': 'ticket'}
+        self.client._AuthClient__call_private_api.return_value = {}
+        self.install()
+        with self.assertRaises(self.modules['deebot_client.exceptions'].DeviceVerificationRequiredError):
+            asyncio.run(self.client.login())
+        with self.assertRaises(self.modules['deebot_client.exceptions'].AuthenticationError):
+            asyncio.run(self.client.request_device_verification_code())
+
+    def test_without_ticket_the_library_flow_is_kept(self):
+        self.install()
+        asyncio.run(self.client.request_device_verification_code())
+        asyncio.run(self.client.verify_device('1234'))
+        self.original_request.assert_awaited_once()
+        self.original_verify.assert_awaited_once_with('1234')
+
+    def test_not_installed_for_china(self):
+        self.client._config.country = 'CN'
+        self.assertIsNone(self.install())
+        self.assertIs(self.client.login, self.original_login)
+
+
+class PendingVerificationTests(unittest.TestCase):
+    def setUp(self):
+        patch.dict(ecovacs.PENDING_VERIFICATIONS, {}, clear=True).start()
+        self.addCleanup(patch.stopall)
+
+    def _authenticator_for(self, authenticator, state):
+        class FakeSession:
+            async def close(self):
+                pass
+
+        from unittest.mock import AsyncMock
+        return AsyncMock(return_value=(FakeSession(), authenticator, state))
+
+    def test_request_stores_pending_risk_state(self):
+        class DeviceVerificationRequiredError(Exception):
+            pass
+
+        state = {'ticket': None, 'verify_id': None}
+
+        class FakeAuthenticator:
+            async def authenticate(self):
+                raise DeviceVerificationRequiredError('HIGH_RISK')
+
+            async def request_device_verification_code(self):
+                state['ticket'] = 'ticket'
+                state['verify_id'] = 'verify-id'
+
+        with patch('ecovacs._authenticator_for', self._authenticator_for(FakeAuthenticator(), state)):
+            asyncio.run(ecovacs._request_verification_async('you@example.com', 'secret', 'US'))
+        pending = ecovacs._get_pending(ecovacs._pending_key('you@example.com', 'secret', 'US'))
+        self.assertEqual(pending, {'ticket': 'ticket', 'verify_id': 'verify-id'})
+
+    def test_verify_uses_pending_state_and_clears_it(self):
+        seen = {}
+        state = {'ticket': None, 'verify_id': None}
+
+        class FakeAuthenticator:
+            async def authenticate(self):
+                seen['authenticated'] = True
+
+            async def verify_device(self, code):
+                seen['code'] = code
+                seen['state'] = dict(state)
+
+        ecovacs._store_pending(ecovacs._pending_key('you@example.com', 'secret', 'US'),
+                               {'ticket': 'ticket', 'verify_id': 'verify-id'})
+        with patch('ecovacs._authenticator_for', self._authenticator_for(FakeAuthenticator(), state)):
+            asyncio.run(ecovacs._verify_device_async('you@example.com', 'secret', '123456', 'US'))
+        self.assertNotIn('authenticated', seen)
+        self.assertEqual(seen['code'], '123456')
+        self.assertEqual(seen['state'], {'ticket': 'ticket', 'verify_id': 'verify-id'})
+        self.assertIsNone(ecovacs._get_pending(ecovacs._pending_key('you@example.com', 'secret', 'US')))
+
+    def test_verify_without_pending_asks_for_a_code_first(self):
+        class DeviceVerificationRequiredError(Exception):
+            pass
+
+        class FakeAuthenticator:
+            async def authenticate(self):
+                raise DeviceVerificationRequiredError('HIGH_RISK')
+
+        with patch('ecovacs._authenticator_for',
+                   self._authenticator_for(FakeAuthenticator(), {'ticket': None, 'verify_id': None})):
+            with self.assertRaises(ecovacs.EcoVacsError) as caught:
+                asyncio.run(ecovacs._verify_device_async('you@example.com', 'secret', '123456', 'US'))
+        self.assertIn('Request a verification code first', str(caught.exception))
 
 
 if __name__ == '__main__':
