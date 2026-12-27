@@ -34,9 +34,22 @@ function dashboard() {
                       {id: 'plex', kind: 'plex', snapshot: {status: 'online'}}];
     state.metrics = {emporia_vue: [{id: 'power', label: 'Power'}]};
     ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, emporiaLiveSeries, showSession,
-      unraidBuffers, $, card, ecovacsTitle, setApi(fn) { api = fn; }})
+      unraidBuffers, $, card, ecovacsTitle, isGroupCollapsed, toggleGroup, setApi(fn) { api = fn; }})
   `, context);
 }
+
+test('overview groups collapse and expand independently', () => {
+  const app = dashboard();
+  assert.equal(app.isGroupCollapsed('Downloads'), false);
+  app.toggleGroup('Downloads');
+  assert.equal(app.isGroupCollapsed('Downloads'), true);
+  assert.equal(app.isGroupCollapsed('Media'), false);
+  app.toggleGroup('Downloads');
+  assert.equal(app.isGroupCollapsed('Downloads'), false);
+  app.toggleGroup('Media');
+  assert.equal(app.isGroupCollapsed('Media'), true);
+  assert.equal(app.isGroupCollapsed('Downloads'), false);
+});
 
 test('EcoVacs display values use Title Case', () => {
   const app = dashboard();

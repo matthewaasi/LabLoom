@@ -5,7 +5,31 @@ const element = (tag, text, className) => {
   if (className) node.className = className;
   return node;
 };
-const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: {}, sessionEpoch: 0, view: 'overview', updates: null };
+const state = { services: [], catalog: {}, manage: false, session: false, historyEnabled: false, series: {}, seriesAt: {}, sessionEpoch: 0, view: 'overview', updates: null, collapsedGroups: new Set() };
+const COLLAPSED_GROUPS_KEY = 'labloom:collapsed-groups';
+// Collapsed groups live in state (not the DOM) because render() rebuilds #groups
+// on every poll; they are also kept in localStorage so a reload restores them.
+function loadCollapsedGroups() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const saved = JSON.parse(localStorage.getItem(COLLAPSED_GROUPS_KEY) || '[]');
+    if (Array.isArray(saved)) state.collapsedGroups = new Set(saved.filter(value => typeof value === 'string'));
+  } catch { /* storage unavailable: start with every group expanded */ }
+}
+function saveCollapsedGroups() {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...state.collapsedGroups]));
+  } catch { /* storage unavailable: the in-memory set still survives re-renders */ }
+}
+function isGroupCollapsed(group) {
+  return state.collapsedGroups.has(group);
+}
+function toggleGroup(group) {
+  if (state.collapsedGroups.has(group)) state.collapsedGroups.delete(group);
+  else state.collapsedGroups.add(group);
+  saveCollapsedGroups();
+  render();
+}
 const editor = $('#editor');
 const form = $('#integration-form');
 const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -122,12 +146,25 @@ function render() {
     summary.textContent = 'Your homelab at a glance';
   }
   const nodes = [];
-  for (const group of new Set(matches.map(service => service.group))) {
+  for (const [index, group] of [...new Set(matches.map(service => service.group))].entries()) {
+    // A filter search always shows its matches, even in a collapsed group.
+    const collapsed = !term && isGroupCollapsed(group);
     const section = element('section', undefined, 'group');
+    section.classList.toggle('collapsed', collapsed);
     const heading = element('h2', undefined, 'group-title');
-    heading.append(element('span', '▾', 'group-chevron'), document.createTextNode(group.toUpperCase()), element('span', String(matches.filter(item => item.group === group).length), 'count'));
+    const gridId = 'group-grid-' + index;
+    const toggle = element('button', undefined, 'group-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.setAttribute('aria-controls', gridId);
+    toggle.setAttribute('aria-label', 'Toggle ' + group + ' section');
+    toggle.onclick = () => toggleGroup(group);
+    toggle.append(element('span', '▾', 'group-chevron'), document.createTextNode(group.toUpperCase()), element('span', String(matches.filter(item => item.group === group).length), 'count'));
+    heading.append(toggle);
     section.append(heading);
     const grid = element('div', undefined, 'grid');
+    grid.id = gridId;
+    grid.hidden = collapsed;
     const siblings = matches.filter(item => item.group === group);
     siblings.forEach((service, index) => {
       const node = recycle(service);
@@ -1933,6 +1970,7 @@ $('#emporia-device').onchange = event => {
   loadEmporia();
 };
 
+loadCollapsedGroups();
 loadVersion();
 showSession().catch(error => { $('#notice').textContent = error.message; });
 setInterval(refresh, 2000);

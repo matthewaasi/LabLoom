@@ -63,7 +63,11 @@ main{width:100%;max-width:1720px;margin:0 auto;padding:1.6rem clamp(1rem,3vw,2re
 /* ---------- Groups & cards ---------- */
 .group{margin-bottom:1.25rem}
 .group-title{display:flex;align-items:center;gap:.5rem;font-size:.82rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-2);margin-bottom:.7rem;padding-bottom:.55rem;border-bottom:1px solid var(--line)}
-.group-chevron{color:var(--muted);font-size:.8rem}
+.group-toggle{display:flex;align-items:center;gap:.35rem;width:100%;padding:0;background:transparent;border:0;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;text-align:left}
+.group-toggle:hover{background:transparent;border-color:transparent}
+.group-chevron{color:var(--muted);font-size:.8rem;transition:transform .15s ease}
+.group.collapsed .group-chevron{transform:rotate(-90deg)}
+.group.collapsed .group-title{margin-bottom:0}
 .count{background:var(--chip);border-radius:999px;padding:.1rem .55rem;font-size:.75rem;font-weight:650;letter-spacing:0;text-transform:none;color:var(--ink-2)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:1rem}
 .card,.empty,#auth{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem;box-shadow:var(--shadow-sm)}
