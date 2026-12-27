@@ -460,7 +460,13 @@ function ecovacsControls(service, result) {
   panel.append(roomForm);
 
   const dockBox = element('div', undefined, 'ecovacs-dock-controls');
-  dockBox.append(element('strong', 'Dock Controls'));
+  const dockHead = element('div', undefined, 'ecovacs-dock-head');
+  const dockIcon = element('img', undefined, 'ecovacs-dock-icon');
+  dockIcon.src = '/icons/ecovacs-dock.png';
+  dockIcon.alt = '';
+  dockIcon.setAttribute('aria-hidden', 'true');
+  dockHead.append(dockIcon, element('strong', 'Dock Controls'));
+  dockBox.append(dockHead);
   const station = element('div', undefined, 'card-actions');
   station.append(
     button('Empty dustbin', () => ecovacsAction(service, 'station', {station: 'empty'})),
@@ -479,7 +485,34 @@ function ecovacsControls(service, result) {
   return panel;
 }
 
-const ecovacsPage = {serviceId: null, timer: null, request: 0};
+const ecovacsPage = {serviceId: null, timer: null, mapTimer: null, request: 0, mapInFlight: false, cleaning: false};
+
+function ecovacsIsCleaning(value) {
+  return value === 'CLEANING';
+}
+
+function stopEcovacsMapTimer() {
+  if (ecovacsPage.mapTimer) {
+    clearInterval(ecovacsPage.mapTimer);
+    ecovacsPage.mapTimer = null;
+  }
+}
+
+// The map is polled separately from the 20s status refresh so a map
+// refresh never rebuilds (and wipes) the room-selection controls.
+// Polling runs only while cleaning, every 5s, on the persistent session.
+function syncEcovacsMapTimer() {
+  if (state.view !== 'ecovacs' || !state.session || !ecovacsPage.cleaning) {
+    stopEcovacsMapTimer();
+    return;
+  }
+  if (ecovacsPage.mapTimer) return;
+  ecovacsPage.mapTimer = setInterval(() => {
+    if (state.view === 'ecovacs' && state.session && ecovacsPage.cleaning) {
+      loadEcovacsMap({silent: true});
+    }
+  }, 5000);
+}
 
 function ecovacsService() {
   const list = state.services.filter(item => item.kind === 'ecovacs');
@@ -561,13 +594,18 @@ function renderEcovacsPage(service, data) {
     status: 'online',
     options: {rooms: data.rooms || [], current_suction: stateData.suction || '', current_work_mode: stateData.work_mode || ''},
   }));
+  ecovacsPage.cleaning = ecovacsIsCleaning(stateData.state);
+  syncEcovacsMapTimer();
 }
 
-async function loadEcovacsMap() {
+async function loadEcovacsMap({silent = false} = {}) {
   const service = ecovacsService();
   const container = $('#ecovacs-map');
-  if (!service || state.view !== 'ecovacs' || !state.session) return;
-  container.replaceChildren(element('p', 'Loading map…'));
+  if (!service || state.view !== 'ecovacs' || !state.session || ecovacsPage.mapInFlight) return;
+  // Silent (polling) refreshes keep the last good map on screen instead
+  // of flashing a loading / error placeholder every few seconds.
+  if (!silent) container.replaceChildren(element('p', 'Loading map…'));
+  ecovacsPage.mapInFlight = true;
   try {
     const data = await api('ecovacs/map?id=' + encodeURIComponent(service.id));
     if (data.error) throw new Error(data.error);
@@ -575,10 +613,12 @@ async function loadEcovacsMap() {
       container.innerHTML = data.svg;
       return;
     }
-    container.replaceChildren(
+    if (!silent) container.replaceChildren(
       element('p', 'No map was returned for this device. The installed deebot-client may not accept this firmware’s map outline version; the room list below is what LabLoom can read reliably.'));
   } catch (error) {
-    container.replaceChildren(element('p', error.message));
+    if (!silent) container.replaceChildren(element('p', error.message));
+  } finally {
+    ecovacsPage.mapInFlight = false;
   }
 }
 
@@ -586,6 +626,8 @@ $('#ecovacs-refresh').onclick = () => { loadEcovacsPage().then(() => loadEcovacs
 $('#ecovacs-map-refresh').onclick = () => loadEcovacsMap();
 $('#ecovacs-device').onchange = event => {
   ecovacsPage.serviceId = event.target.value || null;
+  ecovacsPage.cleaning = false;
+  stopEcovacsMapTimer();
   loadEcovacsPage().then(() => loadEcovacsMap());
 };
 
@@ -601,7 +643,8 @@ function card(service) {
     const icon = element('img', undefined, 'badge service-icon');
     icon.alt = '';
     icon.loading = 'lazy'; // offscreen cards never fetch their icon until scrolled into view
-    const vector = ['jellyfin', 'sabnzbd', 'seerr', ...cloudKinds].includes(service.kind);
+    // EcoVacs ships as a raster icon now; the other cloud kinds stay vector.
+    const vector = ['jellyfin', 'sabnzbd', 'seerr', ...cloudKinds].includes(service.kind) && service.kind !== 'ecovacs';
     icon.src = '/icons/' + service.kind + (vector ? '.svg' : '.png');
     top.append(icon);
   } else {
@@ -1182,6 +1225,10 @@ async function showSession() {
     clearInterval(ecovacsPage.timer);
     ecovacsPage.timer = null;
   }
+  if (!state.session) {
+    ecovacsPage.cleaning = false;
+    stopEcovacsMapTimer();
+  }
   $('#actions').hidden = !state.session;
   $('#auth-title').textContent = session.configured ? 'Sign in to LabLoom' : 'Set up LabLoom';
   $('#auth-submit').textContent = session.configured ? 'Sign in' : 'Set password';
@@ -1244,6 +1291,8 @@ function setView(view) {
     clearInterval(ecovacsPage.timer);
     ecovacsPage.timer = null;
   }
+  ecovacsPage.cleaning = false;
+  stopEcovacsMapTimer();
   render();
   if (view === 'emporia') loadEmporia();
   if (view === 'ecovacs') {

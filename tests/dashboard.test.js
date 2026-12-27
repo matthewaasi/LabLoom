@@ -32,17 +32,23 @@ function dashboard() {
     setItem: (key, value) => browserStorage.set(key, String(value)),
     removeItem: key => browserStorage.delete(key),
   };
-  const context = vm.createContext({document, URLSearchParams, localStorage, setInterval() {}, fetch: () => new Promise(() => {})});
+  const intervals = [];
+  const context = vm.createContext({document, URLSearchParams, localStorage,
+    setInterval(fn, ms) { const id = intervals.length + 1; intervals.push({id, fn, ms, cleared: false}); return id; },
+    clearInterval(id) { const entry = intervals.find(item => item.id === id); if (entry) entry.cleared = true; },
+    fetch: () => new Promise(() => {})});
   vm.runInContext(source, context);
-  return vm.runInContext(`
+  const app = vm.runInContext(`
     render = renderEmporia = () => {};
     state.session = state.historyEnabled = true;
     state.services = [{id: 'vue', kind: 'emporia_vue', snapshot: {status: 'online', metrics: {Power: '100 W'}}},
                       {id: 'plex', kind: 'plex', snapshot: {status: 'online'}}];
     state.metrics = {emporia_vue: [{id: 'power', label: 'Power'}]};
     ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, emporiaLiveSeries, showSession,
-      unraidBuffers, $, card, ecovacsTitle, isGroupCollapsed, toggleGroup, setApi(fn) { api = fn; }})
+      unraidBuffers, $, card, ecovacsTitle, ecovacsPage, ecovacsIsCleaning, syncEcovacsMapTimer,
+      isGroupCollapsed, toggleGroup, setApi(fn) { api = fn; }})
   `, context);
+  return {...app, intervals};
 }
 
 test('overview groups collapse and expand independently', () => {
@@ -66,6 +72,31 @@ test('EcoVacs display values use Title Case', () => {
   assert.equal(app.ecovacsTitle('vacuum_and_mop'), 'Vacuum And Mop');
   assert.equal(app.ecovacsTitle(''), null);
   assert.equal(app.ecovacsTitle(undefined), null);
+});
+
+test('EcoVacs map polls every 5s only while cleaning', () => {
+  const app = dashboard();
+  assert.equal(app.ecovacsIsCleaning('CLEANING'), true);
+  assert.equal(app.ecovacsIsCleaning('IDLE'), false);
+  assert.equal(app.ecovacsIsCleaning('PAUSED'), false);
+  assert.equal(app.ecovacsIsCleaning(undefined), false);
+  app.state.view = 'ecovacs';
+  app.state.session = true;
+  app.ecovacsPage.cleaning = false;
+  app.syncEcovacsMapTimer();
+  assert.equal(app.ecovacsPage.mapTimer, null);
+  app.ecovacsPage.cleaning = true;
+  app.syncEcovacsMapTimer();
+  const started = app.intervals.filter(item => item.ms === 5000);
+  assert.equal(started.length, 1);
+  assert.equal(app.ecovacsPage.mapTimer, started[0].id);
+  // Syncing again while already polling does not stack timers.
+  app.syncEcovacsMapTimer();
+  assert.equal(app.intervals.filter(item => item.ms === 5000).length, 1);
+  app.ecovacsPage.cleaning = false;
+  app.syncEcovacsMapTimer();
+  assert.equal(app.ecovacsPage.mapTimer, null);
+  assert.equal(started[0].cleared, true);
 });
 
 test('Emporia dashboard cards show their metrics', () => {
@@ -98,6 +129,8 @@ test('EcoVacs dashboard cards show status only, with no controls', () => {
   assert.equal(classes(card).includes('ecovacs-controls'), false);
   assert.equal(tags(card).includes('DL'), true);
   assert.equal(card.children[0].children.at(-1).textContent, 'Online');
+  // The supplied robot artwork is raster; it must not fall back to the old SVG.
+  assert.equal(card.children[0].children[0].src, '/icons/ecovacs.png');
 });
 
 test('sparklines expire, recover from errors and skip non-history services', async () => {

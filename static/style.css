@@ -99,6 +99,8 @@ dl .metric-unavailable dd{color:var(--muted);font-weight:400;font-size:.88rem}
 .ecovacs-controls{margin-top:.8rem;border-top:1px solid var(--line);padding-top:.6rem}
 .ecovacs-controls p{color:var(--muted);font-size:.88rem;margin:.4rem 0}
 .ecovacs-room-form,.ecovacs-scenarios,.ecovacs-dock-controls{margin-top:.6rem}
+.ecovacs-dock-head{display:flex;align-items:center;gap:.45rem}
+.ecovacs-dock-icon{width:28px;height:28px;object-fit:contain;flex:0 0 auto}
 .ecovacs-rooms{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0}
 .ecovacs-rooms button{font-size:.83rem;padding:.32rem .55rem}
 .ecovacs-rooms button.selected{background:#7c3aed;color:#fff;border-color:transparent;font-weight:650}
