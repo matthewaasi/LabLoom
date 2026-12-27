@@ -482,7 +482,7 @@ class DeviceVerificationTests(unittest.TestCase):
 
 class VerificationRetryTests(unittest.TestCase):
     def test_dns_errors_are_retried_until_success(self):
-        class ClientConnectorDNSError(Exception):
+        class ClientConnectorDNSError(OSError):
             pass
 
         attempts = []
@@ -498,8 +498,25 @@ class VerificationRetryTests(unittest.TestCase):
             ecovacs.request_verification('you@example.com', 'secret', 'US')
         self.assertEqual(len(attempts), 3)
 
+    def test_each_retry_gets_a_fresh_coroutine(self):
+        class ClientConnectorDNSError(OSError):
+            pass
+
+        seen = []
+
+        def flaky(coro):
+            seen.append(coro)
+            coro.close()
+            if len(seen) < 3:
+                raise ClientConnectorDNSError('dns')
+
+        with patch('ecovacs._run_once', side_effect=flaky), patch('ecovacs.time.sleep'):
+            ecovacs.request_verification('you@example.com', 'secret', 'US')
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(len({id(coro) for coro in seen}), 3)
+
     def test_dns_errors_eventually_report_network_not_credentials(self):
-        class ClientConnectorDNSError(Exception):
+        class ClientConnectorDNSError(OSError):
             pass
 
         def dns_down(coro):
@@ -510,6 +527,23 @@ class VerificationRetryTests(unittest.TestCase):
             with self.assertRaises(ecovacs.EcoVacsError) as caught:
                 ecovacs.request_verification('you@example.com', 'secret', 'US')
         self.assertIn('network/DNS', str(caught.exception))
+
+    def test_ecovacs_rejections_are_not_retried(self):
+        class AuthenticationError(Exception):
+            pass
+
+        attempts = []
+
+        def rejected(coro):
+            attempts.append(1)
+            coro.close()
+            raise AuthenticationError('failure code 0003')
+
+        with patch('ecovacs._run_once', side_effect=rejected):
+            with self.assertRaises(ecovacs.EcoVacsError) as caught:
+                ecovacs.request_verification('you@example.com', 'secret', 'US')
+        self.assertEqual(len(attempts), 1)
+        self.assertIn('could not complete', str(caught.exception))
 
     def test_invalid_code_is_not_retried(self):
         class InvalidVerificationCodeError(Exception):
