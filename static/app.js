@@ -258,7 +258,7 @@ function ecovacsSelect(name, values, current) {
   const select = element('select');
   select.name = name;
   for (const value of values) {
-    const option = element('option', value.replaceAll('_', ' '));
+    const option = element('option', ecovacsTitle(value));
     option.value = value;
     select.append(option);
   }
@@ -428,6 +428,14 @@ function ecovacsService() {
   return list.find(item => item.id === ecovacsPage.serviceId) || list[0] || null;
 }
 
+// Display-only Title Case for backend enum values (e.g. "IDLE" -> "Idle",
+// "max_plus" -> "Max Plus"); the raw value is never sent back to the robot.
+function ecovacsTitle(value) {
+  if (typeof value !== 'string' || !value) return null;
+  return value.replaceAll('_', ' ').split(' ')
+    .map(word => word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word).join(' ');
+}
+
 function ecovacsDuration(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return null;
   const hours = Math.floor(seconds / 3600);
@@ -482,10 +490,10 @@ function renderEcovacsPage(service, data) {
   const totals = stateData.totals || {};
   const stats = element('dl', undefined, 'ecovacs-stats');
   stats.replaceChildren(
-    ecovacsStat('State', stateData.state?.replaceAll('_', ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase()) || null),
+    ecovacsStat('State', ecovacsTitle(stateData.state)),
     ecovacsStat('Charge', Number.isFinite(stateData.battery) ? `${stateData.battery}%` : null),
-    ecovacsStat('Station', stateData.station?.replaceAll('_', ' ') || null),
-    ecovacsStat('Suction', stateData.suction?.replaceAll('_', ' ') || null),
+    ecovacsStat('Station', ecovacsTitle(stateData.station)),
+    ecovacsStat('Suction', ecovacsTitle(stateData.suction)),
     ecovacsStat('Cleaned', [last.area != null ? ecovacsSqft(last.area) : null, ecovacsDuration(last.time)].filter(Boolean).join(' · ') || null),
     ecovacsStat('Totals', [totals.cleanings != null ? `${totals.cleanings} cleanings` : null,
       totals.area != null ? ecovacsSqft(totals.area) : null, ecovacsDuration(totals.time)].filter(Boolean).join(' · ') || null),

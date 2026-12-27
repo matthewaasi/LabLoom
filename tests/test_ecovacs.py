@@ -182,6 +182,10 @@ class ReaderTests(unittest.TestCase):
              patch('ecovacs.cached_rooms', return_value=[{'id': 6, 'name': 'Kitchen'}]):
             values, options, _ = collect_metrics(config)
         self.assertEqual(values['Robot state'], 'Cleaning')
+        self.assertEqual(values['Station'], 'Idle')
+        self.assertEqual(values['Suction'], 'Quiet')
+        self.assertEqual(values['Work mode'], 'Vacuum')
+        self.assertEqual(values['Last clean'], '452 sq ft · 20m · Auto')
         self.assertEqual(values['Battery'], '87%')
         self.assertEqual(options['rooms'], [{'id': 6, 'name': 'Kitchen'}])
         self.assertEqual(values['Component lifespan'], ['Brush 54.0%', 'Filter 82.0%'])

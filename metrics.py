@@ -1231,7 +1231,7 @@ class EcoVacsReader:
             return details(
                 sqft(entry.get('area')),
                 duration(numeric(entry.get('time'))),
-                entry.get('type') if isinstance(entry.get('type'), str) else None) or None
+                text(entry.get('type'))) or None
 
         def total_summary():
             entry = state.get('totals')

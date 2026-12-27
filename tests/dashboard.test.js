@@ -34,9 +34,19 @@ function dashboard() {
                       {id: 'plex', kind: 'plex', snapshot: {status: 'online'}}];
     state.metrics = {emporia_vue: [{id: 'power', label: 'Power'}]};
     ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, emporiaLiveSeries, showSession,
-      unraidBuffers, $, card, setApi(fn) { api = fn; }})
+      unraidBuffers, $, card, ecovacsTitle, setApi(fn) { api = fn; }})
   `, context);
 }
+
+test('EcoVacs display values use Title Case', () => {
+  const app = dashboard();
+  assert.equal(app.ecovacsTitle('IDLE'), 'Idle');
+  assert.equal(app.ecovacsTitle('normal'), 'Normal');
+  assert.equal(app.ecovacsTitle('max_plus'), 'Max Plus');
+  assert.equal(app.ecovacsTitle('vacuum_and_mop'), 'Vacuum And Mop');
+  assert.equal(app.ecovacsTitle(''), null);
+  assert.equal(app.ecovacsTitle(undefined), null);
+});
 
 test('Emporia dashboard cards show their metrics', () => {
   const app = dashboard();
