@@ -38,7 +38,7 @@ import updates
 from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '3.0.3'
+VERSION = '3.0.4'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -801,6 +801,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.respond(200, {'error': safe_message(record or {}, str(error))})
             except Exception:
+                print('LabLoom EcoVacs verification failed:', file=sys.stderr, flush=True)
+                traceback.print_exc()
                 return self.respond(200, {'error': 'EcoVacs did not answer the verification request. Try again shortly.'})
             return self.respond(400, {'error': 'Choose a verification action.'})
         if path == '/api/updates/check':

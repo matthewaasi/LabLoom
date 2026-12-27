@@ -34,6 +34,7 @@ import asyncio
 import hashlib
 import hmac
 import inspect
+import time
 import re
 import secrets
 from threading import Lock, Thread
@@ -669,17 +670,35 @@ async def _verify_device_async(email, password, code, country):
         await session.close()
 
 
+def _run_verification(coro, what):
+    """Run a verification coroutine, retrying transient network failures.
+
+    DNS and connection errors are common against the Ecovacs login host
+    from containers; a rejected code, by contrast, must not be retried.
+    """
+    last_error = None
+    for attempt in range(3):
+        try:
+            _run_once(coro)
+            return
+        except EcoVacsError:
+            raise
+        except Exception as error:
+            last_error = error
+            if type(error).__name__ == 'InvalidVerificationCodeError':
+                raise EcoVacsError('The verification code was not accepted. '
+                                   'Check the code and try again.') from error
+            if attempt < 2:
+                time.sleep(1 + attempt)
+    raise EcoVacsError(f'Could not reach EcoVacs while {what} ({type(last_error).__name__}). '
+                       'Check the container network/DNS and try again.') from last_error
+
+
 def request_verification(email, password, country=DEFAULT_COUNTRY):
     """Email a one-time code for the stable device ID (no session is kept)."""
     if not email or not password:
         raise EcoVacsError('Enter the EcoVacs account email and password first.')
-    try:
-        _run_once(_request_verification_async(email, password, country))
-    except EcoVacsError:
-        raise
-    except Exception as error:
-        raise EcoVacsError(f'Could not request a verification code ({type(error).__name__}). '
-                           'Check the account email and password.') from error
+    _run_verification(_request_verification_async(email, password, country), 'requesting a verification code')
 
 
 def verify_device(email, password, code, country=DEFAULT_COUNTRY):
@@ -688,10 +707,4 @@ def verify_device(email, password, code, country=DEFAULT_COUNTRY):
         raise EcoVacsError('Enter the verification code from your email.')
     if not email or not password:
         raise EcoVacsError('Enter the EcoVacs account email and password first.')
-    try:
-        _run_once(_verify_device_async(email, password, code.strip(), country))
-    except EcoVacsError:
-        raise
-    except Exception as error:
-        raise EcoVacsError(f'The verification code was not accepted ({type(error).__name__}). '
-                           'Check the code and try again.') from error
+    _run_verification(_verify_device_async(email, password, code.strip(), country), 'verifying the device')

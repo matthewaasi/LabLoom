@@ -480,5 +480,54 @@ class DeviceVerificationTests(unittest.TestCase):
             ecovacs.verify_device('you@example.com', 'secret', ' ', 'US')
 
 
+class VerificationRetryTests(unittest.TestCase):
+    def test_dns_errors_are_retried_until_success(self):
+        class ClientConnectorDNSError(Exception):
+            pass
+
+        attempts = []
+
+        def flaky(coro):
+            attempts.append(1)
+            coro.close()
+            if len(attempts) < 3:
+                raise ClientConnectorDNSError('name resolution failed')
+            return None
+
+        with patch('ecovacs._run_once', side_effect=flaky), patch('ecovacs.time.sleep'):
+            ecovacs.request_verification('you@example.com', 'secret', 'US')
+        self.assertEqual(len(attempts), 3)
+
+    def test_dns_errors_eventually_report_network_not_credentials(self):
+        class ClientConnectorDNSError(Exception):
+            pass
+
+        def dns_down(coro):
+            coro.close()
+            raise ClientConnectorDNSError('dns')
+
+        with patch('ecovacs._run_once', side_effect=dns_down), patch('ecovacs.time.sleep'):
+            with self.assertRaises(ecovacs.EcoVacsError) as caught:
+                ecovacs.request_verification('you@example.com', 'secret', 'US')
+        self.assertIn('network/DNS', str(caught.exception))
+
+    def test_invalid_code_is_not_retried(self):
+        class InvalidVerificationCodeError(Exception):
+            pass
+
+        attempts = []
+
+        def bad_code(coro):
+            attempts.append(1)
+            coro.close()
+            raise InvalidVerificationCodeError('1012')
+
+        with patch('ecovacs._run_once', side_effect=bad_code):
+            with self.assertRaises(ecovacs.EcoVacsError) as caught:
+                ecovacs.verify_device('you@example.com', 'secret', '000000', 'US')
+        self.assertEqual(len(attempts), 1)
+        self.assertIn('not accepted', str(caught.exception))
+
+
 if __name__ == '__main__':
     unittest.main()
