@@ -90,22 +90,44 @@ dl dt{color:var(--muted);font-size:.82rem;overflow-wrap:anywhere}
 dl .metric-rows{grid-column:1/-1}
 .metric-rows ul{padding-left:1rem;margin:.2rem 0 0;font-size:.9rem;font-weight:400;color:var(--ink-2)}
 dl .metric-unavailable dd{color:var(--muted);font-weight:400;font-size:.88rem}
+.ecovacs-stats dd{order:0}
 .card-actions,.manage-footer{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.8rem}
 .card-actions button{font-size:.83rem;padding:.32rem .55rem}
 .ecovacs-controls{margin-top:.8rem;border-top:1px solid var(--line);padding-top:.6rem}
 .ecovacs-controls p{color:var(--muted);font-size:.88rem;margin:.4rem 0}
 .ecovacs-room-form,.ecovacs-scenarios{margin-top:.6rem}
-.ecovacs-rooms{display:flex;flex-wrap:wrap;gap:.4rem 1rem;margin:.4rem 0}
-.ecovacs-rooms .check{margin:0}
+.ecovacs-rooms{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0}
+.ecovacs-rooms button{font-size:.83rem;padding:.32rem .55rem}
+.ecovacs-rooms button.selected{background:#7c3aed;color:#fff;border-color:transparent;font-weight:650}
+.ecovacs-rooms button.selected:hover{background:#8b5cf6}
 .ecovacs-controls select,.ecovacs-controls input[type=number]{width:auto}
+.ecovacs-controls h2{margin-bottom:.6rem}
+.ecovacs-field{display:inline-flex;flex-direction:column;gap:.25rem;font-size:.82rem;color:var(--muted)}
+.ecovacs-field input[type=number]{width:7rem}
 /* ---------- EcoVacs page: stats above, map dominant, controls right ---------- */
 .ecovacs-page{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:1rem;align-items:start}
 .ecovacs-map-wrap,.ecovacs-aside{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem;box-shadow:var(--shadow-sm)}
 .ecovacs-map-head{display:flex;justify-content:space-between;align-items:center;gap:.6rem;margin-bottom:.6rem}
 .ecovacs-map-head button{font-size:.83rem;padding:.32rem .55rem}
 #ecovacs-map{overflow:auto}
-#ecovacs-map svg{width:100%;height:auto;display:block}
+#ecovacs-map svg{width:100%;height:auto;display:block;background:var(--panel-2);border-radius:8px}
 #ecovacs-map p{color:var(--muted)}
+/* deebot-client map classes, restyled for the dark theme (its inline <style> is stripped server-side: CSP blocks it). */
+#ecovacs-map svg path{stroke-width:1.5;vector-effect:non-scaling-stroke}
+#ecovacs-map .f{fill:none}
+#ecovacs-map .s2 path{stroke-width:2}
+#ecovacs-map .o path{stroke:#c3ccd9;stroke-linecap:round;stroke-linejoin:round}
+#ecovacs-map .u{fill:#1c2636}
+#ecovacs-map .ru{fill:#2a3548}
+#ecovacs-map .r0{fill:#2b3f5f}
+#ecovacs-map .r1{fill:#4a3d24}
+#ecovacs-map .r2{fill:#23484d}
+#ecovacs-map .r3{fill:#4d3035}
+#ecovacs-map .r4{fill:#3d2f4a}
+#ecovacs-map .r5{fill:#2f4a2c}
+#ecovacs-map .w path{stroke-dasharray:4}
+#ecovacs-map .v{stroke:#f06464;fill:rgb(240 100 100 / 12%)}
+#ecovacs-map .m{stroke:#e6a63b;fill:rgb(230 166 59 / 12%)}
 .ecovacs-aside .ecovacs-controls{border-top:0;padding-top:0;margin-top:0}
 @media (max-width:900px){.ecovacs-page{grid-template-columns:1fr}}
 .update-banner{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.8rem 0;padding:.6rem .8rem;border:1px solid var(--line-strong);border-radius:8px;background:var(--chip)}

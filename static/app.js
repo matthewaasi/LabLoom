@@ -238,6 +238,8 @@ function attention(service) {
 
 const ECOVACS_SUCTIONS = ['quiet', 'normal', 'max', 'max_plus'];
 const ECOVACS_WORK_MODES = ['vacuum_and_mop', 'vacuum', 'mop', 'mop_after_vacuum'];
+const ECOVACS_WATER_PRESETS = [['Lowest', 10], ['Low', 20], ['Medium', 30], ['High', 40], ['Very high', 50]];
+const ECOVACS_PASS_PRESETS = [['1 pass', 1], ['2 passes', 2], ['3 passes', 3]];
 const ecovacsScenarios = {};
 
 async function ecovacsAction(service, action, extra = {}) {
@@ -274,6 +276,47 @@ function ecovacsNumber(name, min, max, placeholder) {
   return input;
 }
 
+function ecovacsField(text, control) {
+  const label = element('label', undefined, 'ecovacs-field');
+  label.append(element('span', text), control);
+  return label;
+}
+
+function ecovacsPresetControl(text, name, presets, min, max) {
+  const select = element('select');
+  select.name = name;
+  const current = element('option', 'Use current');
+  current.value = '';
+  select.append(current);
+  for (const [label, value] of presets) {
+    const option = element('option', label === String(value) ? label : `${label} (${value})`);
+    option.value = String(value);
+    select.append(option);
+  }
+  const customOption = element('option', 'Custom…');
+  customOption.value = 'custom';
+  select.append(customOption);
+  const custom = ecovacsNumber(name + '_custom', min, max, `${min}–${max}`);
+  custom.hidden = true;
+  select.onchange = () => {
+    custom.hidden = select.value !== 'custom';
+    if (!custom.hidden) custom.focus();
+  };
+  const label = element('label', undefined, 'ecovacs-field');
+  label.append(element('span', text), select, custom);
+  return {
+    field: label,
+    // undefined = leave the robot's current setting alone; null = invalid custom entry.
+    getValue() {
+      if (!select.value) return undefined;
+      if (select.value !== 'custom') return Number(select.value);
+      if (custom.value === '') return null;
+      const value = Number(custom.value);
+      return Number.isInteger(value) && min <= value && value <= max ? value : null;
+    },
+  };
+}
+
 async function loadEcovacsScenarios(service, container) {
   container.replaceChildren(element('p', 'Loading saved app scenarios…'));
   try {
@@ -296,6 +339,7 @@ function renderEcovacsScenarios(service, container) {
 
 function ecovacsControls(service, result) {
   const panel = element('div', undefined, 'ecovacs-controls');
+  panel.append(element('h2', 'Controls'));
   if (result.status !== 'online') {
     panel.append(element('p', 'Controls appear once the robot answers. Use Test connection in Manage.'));
     return panel;
@@ -317,29 +361,42 @@ function ecovacsControls(service, result) {
   } else {
     const checks = element('div', undefined, 'ecovacs-rooms');
     checks.append(...rooms.map(room => {
-      const label = element('label', undefined, 'check');
-      const input = element('input');
-      input.type = 'checkbox';
-      input.value = String(room.id);
-      label.append(input, document.createTextNode(`${room.name} (${room.id})`));
-      return label;
+      const toggle = button(`${room.name} (${room.id})`, () => {
+        toggle.setAttribute('aria-pressed', String(toggle.classList.toggle('selected')));
+      });
+      toggle.classList.add('ecovacs-room-toggle');
+      toggle.dataset.roomId = String(room.id);
+      toggle.setAttribute('aria-pressed', 'false');
+      return toggle;
     }));
     roomForm.append(checks);
   }
   const suction = ecovacsSelect('suction', ECOVACS_SUCTIONS, result.options?.current_suction);
   const workMode = ecovacsSelect('work_mode', ECOVACS_WORK_MODES, result.options?.current_work_mode);
-  const water = ecovacsNumber('water', 0, 50, 'Water (0–50)');
-  const passes = ecovacsNumber('passes', 1, 3, 'Passes (1–3)');
+  const water = ecovacsPresetControl('Water', 'water', ECOVACS_WATER_PRESETS, 0, 50);
+  const passes = ecovacsPresetControl('Passes', 'passes', ECOVACS_PASS_PRESETS, 1, 3);
   const settings = element('div', undefined, 'card-actions');
-  settings.append(suction, workMode, water, passes,
+  settings.append(ecovacsField('Suction', suction), ecovacsField('Work mode', workMode),
+    water.field, passes.field,
     button('Clean selected rooms', () => {
-      const selected = [...roomForm.querySelectorAll('.ecovacs-rooms input:checked')].map(input => input.value);
+      const selected = [...roomForm.querySelectorAll('.ecovacs-rooms .ecovacs-room-toggle.selected')].map(toggle => toggle.dataset.roomId);
       if (!selected.length) {
         $('#notice').textContent = 'Choose at least one room first.';
         return;
       }
+      const waterValue = water.getValue();
+      if (waterValue === null) {
+        $('#notice').textContent = 'Enter a Water value from 0 to 50 for Custom.';
+        return;
+      }
+      const passesValue = passes.getValue();
+      if (passesValue === null) {
+        $('#notice').textContent = 'Enter a Passes value from 1 to 3 for Custom.';
+        return;
+      }
       ecovacsAction(service, 'clean_rooms', {rooms: selected, suction: suction.value, work_mode: workMode.value,
-        ...(water.value ? {water: Number(water.value)} : {}), ...(passes.value ? {passes: Number(passes.value)} : {})});
+        ...(waterValue !== undefined ? {water: waterValue} : {}),
+        ...(passesValue !== undefined ? {passes: passesValue} : {})});
     }));
   roomForm.append(settings);
   panel.append(roomForm);
@@ -377,7 +434,7 @@ function ecovacsDuration(seconds) {
 
 function ecovacsStat(label, value) {
   const tile = element('div');
-  tile.append(element('dd', value ?? 'Unavailable'), element('dt', label));
+  tile.append(element('dt', label), element('dd', value ?? 'Unavailable'));
   return tile;
 }
 

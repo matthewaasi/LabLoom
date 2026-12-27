@@ -212,6 +212,19 @@ class MapTests(unittest.TestCase):
         session = self._session_with_map(None)
         self.assertIsNone(asyncio.run(session._map_svg()))
 
+    def test_map_svg_strips_embedded_style_block(self):
+        # The library's <style> is blocked by LabLoom's CSP; the page
+        # restyles the same classes in style.css instead.
+        session = self._session_with_map(
+            '<svg><style>.r0{fill:#a2bce7}</style><path class="r0" d="M0 0"/></svg>')
+        self.assertEqual(asyncio.run(session._map_svg()),
+                         '<svg><path class="r0" d="M0 0"/></svg>')
+
+    def test_strip_svg_style_preserves_style_free_and_empty(self):
+        self.assertEqual(ecovacs._strip_svg_style('<svg/>'), '<svg/>')
+        self.assertIsNone(ecovacs._strip_svg_style(None))
+        self.assertEqual(ecovacs._strip_svg_style(''), '')
+
     def test_map_svg_without_map_capability_raises(self):
         session = object.__new__(ecovacs._Session)
         session._device = types.SimpleNamespace(map=None)

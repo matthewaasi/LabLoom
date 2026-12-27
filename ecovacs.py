@@ -195,6 +195,19 @@ def _imports():
     return aiohttp, ApiClient, Authenticator, create_rest_config, Device, MqttClient, create_mqtt_config, md5
 
 
+def _strip_svg_style(svg):
+    """Drop the <style> block deebot-client embeds in its SVG.
+
+    LabLoom's CSP has no 'unsafe-inline', so browsers refuse that inline
+    style and every path falls back to default black fill. The classes it
+    defines (.r0-.r5 room fills, .o outline, .v/.m walls, ...) are restyled
+    in static/style.css under #ecovacs-map instead.
+    """
+    if not svg:
+        return svg
+    return re.sub(r'<style[^>]*>.*?</style>', '', svg, flags=re.DOTALL)
+
+
 class _Session:
     """One persistent asyncio/deebot-client session for an account + device."""
 
@@ -414,7 +427,7 @@ class _Session:
             # Map data arrives over MQTT in response to refresh(); give the
             # outline, positions, and trace a moment to land before rendering.
             await asyncio.sleep(2)
-            return device_map.get_svg_map()
+            return _strip_svg_style(device_map.get_svg_map())
         except Exception as error:
             raise EcoVacsError(f'Could not render the map: {type(error).__name__}.') from error
 
