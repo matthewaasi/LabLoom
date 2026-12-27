@@ -702,11 +702,17 @@ def _run_verification(make_coro, what):
                        'Check the container network/DNS and try again.') from last_error
 
 
+def _normalize_country(country):
+    # A blank country must never reach create_rest_config: an empty value
+    # builds the host "gl--api.ecovacs.com", which cannot resolve.
+    return (country or '').strip().upper() or DEFAULT_COUNTRY
+
+
 def request_verification(email, password, country=DEFAULT_COUNTRY):
     """Email a one-time code for the stable device ID (no session is kept)."""
     if not email or not password:
         raise EcoVacsError('Enter the EcoVacs account email and password first.')
-    _run_verification(lambda: _request_verification_async(email, password, country),
+    _run_verification(lambda: _request_verification_async(email, password, _normalize_country(country)),
                       'requesting a verification code')
 
 
@@ -716,5 +722,5 @@ def verify_device(email, password, code, country=DEFAULT_COUNTRY):
         raise EcoVacsError('Enter the verification code from your email.')
     if not email or not password:
         raise EcoVacsError('Enter the EcoVacs account email and password first.')
-    _run_verification(lambda: _verify_device_async(email, password, code.strip(), country),
+    _run_verification(lambda: _verify_device_async(email, password, code.strip(), _normalize_country(country)),
                       'verifying the device')

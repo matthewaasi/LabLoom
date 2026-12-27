@@ -38,7 +38,7 @@ import updates
 from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '3.0.6'
+VERSION = '3.0.7'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'
@@ -787,7 +787,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(404, {'error': 'EcoVacs integration not found.'})
             email = record['email'] if record else str(data.get('email') or '').strip()
             password = record['password'] if record else str(data.get('password') or '')
-            country = (record.get('country') if record else data.get('country') or 'US').upper()
+            country = ((record.get('country') if record else None) or data.get('country') or 'US').upper()
             action = data.get('action')
             try:
                 if action == 'request':

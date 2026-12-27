@@ -563,5 +563,36 @@ class VerificationRetryTests(unittest.TestCase):
         self.assertIn('not accepted', str(caught.exception))
 
 
+    def test_blank_country_defaults_to_us(self):
+        # Regression: a saved blank country used to build the host
+        # "gl--api.ecovacs.com" (no country segment), surfacing as a
+        # ClientConnectorDNSError on every verification request.
+        seen = {}
+
+        class FakeAuthenticator:
+            def __init__(self, rest, email, password_hash):
+                pass
+
+            async def request_device_verification_code(self):
+                pass
+
+        class FakeSession:
+            async def close(self):
+                pass
+
+        def fake_create_rest_config(session, *, device_id, alpha_2_country):
+            seen['country'] = alpha_2_country
+            seen['device_id'] = device_id
+            return object()
+
+        fake_imports = (types.SimpleNamespace(ClientSession=lambda: FakeSession()),
+                        object, FakeAuthenticator, fake_create_rest_config, object, object, object,
+                        lambda text: 'hash')
+        with patch('ecovacs._imports', return_value=fake_imports):
+            ecovacs.request_verification('you@example.com', 'secret', '')
+        self.assertEqual(seen['country'], 'US')
+        self.assertEqual(seen['device_id'], ecovacs.stable_device_id('you@example.com', 'US'))
+
+
 if __name__ == '__main__':
     unittest.main()
