@@ -209,6 +209,30 @@ def _strip_svg_style(svg):
     return re.sub(r'<style[^>]*>.*?</style>', '', svg, flags=re.DOTALL)
 
 
+def _replace_map_markers(svg):
+    """Swap deebot-client's built-in robot/charger glyphs for the supplied PNGs.
+
+    The generated map places positions with ``<use href="#d" x=".." y=".."/>``
+    (robot) and ``<use href="#c" .../>`` (charger), referencing ``<g id="d">``
+    / ``<g id="c">`` definitions. Replacing only those definitions keeps the
+    library's positions (and rotation/clamping) intact; each ``<image>`` is
+    centred on the ``<use>`` point. Maps without those definitions are
+    returned unchanged.
+    """
+    if not svg or '</svg>' not in svg:
+        return svg
+    markers = {
+        'd': '<g id="d"><image href="/icons/ecovacs.png" x="-14" y="-14" '
+             'width="28" height="28"/></g>',
+        'c': '<g id="c"><image href="/icons/ecovacs-dock.png" x="-11" y="-19.4" '
+             'width="22" height="38.8"/></g>',
+    }
+    for marker_id, replacement in markers.items():
+        svg = re.sub(rf'<g[^>]*\bid="{marker_id}"[^>]*>.*?</g>', lambda _m: replacement,
+                     svg, count=1, flags=re.DOTALL)
+    return svg
+
+
 def _map_rotation_degrees(device_map):
     """Clockwise rotation deebot-client applied, 0 when it cannot be read."""
     rotation = getattr(getattr(device_map, '_map_data', None), '_rotation', None)
@@ -501,7 +525,7 @@ class _Session:
                 if self.__dict__.get('rooms'):
                     break
                 await asyncio.sleep(0.2)
-            svg = _strip_svg_style(device_map.get_svg_map())
+            svg = _replace_map_markers(_strip_svg_style(device_map.get_svg_map()))
             # __dict__ lookup: self.rooms is also the method name, so getattr
             # would return the bound method on a session built without __init__.
             return _add_room_labels(svg, self.__dict__.get('rooms', []),

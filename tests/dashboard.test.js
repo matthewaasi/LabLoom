@@ -129,8 +129,8 @@ test('EcoVacs dashboard cards show status only, with no controls', () => {
   assert.equal(classes(card).includes('ecovacs-controls'), false);
   assert.equal(tags(card).includes('DL'), true);
   assert.equal(card.children[0].children.at(-1).textContent, 'Online');
-  // The supplied robot artwork is raster; it must not fall back to the old SVG.
-  assert.equal(card.children[0].children[0].src, '/icons/ecovacs.png');
+  // The supplied artwork is for the map only; the card keeps the SVG badge.
+  assert.equal(card.children[0].children[0].src, '/icons/ecovacs.svg');
 });
 
 test('sparklines expire, recover from errors and skip non-history services', async () => {

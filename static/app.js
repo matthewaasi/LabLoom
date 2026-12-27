@@ -460,13 +460,7 @@ function ecovacsControls(service, result) {
   panel.append(roomForm);
 
   const dockBox = element('div', undefined, 'ecovacs-dock-controls');
-  const dockHead = element('div', undefined, 'ecovacs-dock-head');
-  const dockIcon = element('img', undefined, 'ecovacs-dock-icon');
-  dockIcon.src = '/icons/ecovacs-dock.png';
-  dockIcon.alt = '';
-  dockIcon.setAttribute('aria-hidden', 'true');
-  dockHead.append(dockIcon, element('strong', 'Dock Controls'));
-  dockBox.append(dockHead);
+  dockBox.append(element('strong', 'Dock Controls'));
   const station = element('div', undefined, 'card-actions');
   station.append(
     button('Empty dustbin', () => ecovacsAction(service, 'station', {station: 'empty'})),
@@ -643,8 +637,7 @@ function card(service) {
     const icon = element('img', undefined, 'badge service-icon');
     icon.alt = '';
     icon.loading = 'lazy'; // offscreen cards never fetch their icon until scrolled into view
-    // EcoVacs ships as a raster icon now; the other cloud kinds stay vector.
-    const vector = ['jellyfin', 'sabnzbd', 'seerr', ...cloudKinds].includes(service.kind) && service.kind !== 'ecovacs';
+    const vector = ['jellyfin', 'sabnzbd', 'seerr', ...cloudKinds].includes(service.kind);
     icon.src = '/icons/' + service.kind + (vector ? '.svg' : '.png');
     top.append(icon);
   } else {

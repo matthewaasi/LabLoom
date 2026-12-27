@@ -260,6 +260,29 @@ class MapTests(unittest.TestCase):
         self.assertIn("Matt&#x27;s &lt;Office&gt;", svg)
         self.assertEqual(svg.count('<text '), 1)
 
+    def test_map_svg_uses_supplied_icons_for_robot_and_charger(self):
+        # deebot-client renders positions as <use> of the #d/#c definitions;
+        # LabLoom swaps only the definitions, keeping the <use> positions.
+        session = self._session_with_map(
+            '<svg><defs>'
+            '<g id="d"><circle r="5" fill="blue"/></g>'
+            '<g id="c"><path d="M4-6.4C4-4.2 0 0 0 0"/></g>'
+            '</defs><use href="#d" x="10" y="-20"/><use href="#c" x="-30" y="40"/></svg>')
+        result = asyncio.run(session._map_svg())
+        self.assertIn('<g id="d"><image href="/icons/ecovacs.png" x="-14" y="-14" '
+                      'width="28" height="28"/></g>', result)
+        self.assertIn('<g id="c"><image href="/icons/ecovacs-dock.png" x="-11" y="-19.4" '
+                      'width="22" height="38.8"/></g>', result)
+        self.assertIn('<use href="#d" x="10" y="-20"/>', result)
+        self.assertIn('<use href="#c" x="-30" y="40"/>', result)
+        self.assertNotIn('fill="blue"', result)
+
+    def test_replace_map_markers_leaves_maps_without_markers_unchanged(self):
+        self.assertEqual(ecovacs._replace_map_markers('<svg><path d="M0 0"/></svg>'),
+                         '<svg><path d="M0 0"/></svg>')
+        self.assertIsNone(ecovacs._replace_map_markers(None))
+        self.assertEqual(ecovacs._replace_map_markers(''), '')
+
     def test_map_svg_without_map_capability_raises(self):
         session = object.__new__(ecovacs._Session)
         session._device = types.SimpleNamespace(map=None)
