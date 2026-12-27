@@ -1249,11 +1249,9 @@ function createBannerCell(name, label, unit) {
     svg.append(node);
   }
   const value = element('span', '', 'banner-value');
-  const row = element('div', undefined, 'banner-row');
   const cell = element('div', undefined, 'banner-cell');
-  // The label rides above the graph instead of beside it; the value stays with the plot.
-  cell.append(element('span', label, 'banner-label'), row);
-  row.append(svg, value);
+  // Title first, then the graph, then the value below both.
+  cell.append(element('span', label, 'banner-label'), svg, value);
   return {name, unit, cell, polyline, labels, value, scale: null};
 }
 

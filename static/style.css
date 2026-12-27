@@ -85,12 +85,11 @@ main{width:100%;max-width:1720px;margin:0 auto;padding:1.6rem clamp(1rem,3vw,2re
 .card-error{color:#ffb7aa;font-size:.88rem;margin-top:.7rem;padding:.5rem .65rem;background:rgb(240 100 100 / 8%);border:1px solid rgb(240 100 100 / 25%);border-radius:8px;overflow-wrap:anywhere}
 dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.5rem;margin:.9rem 0 0}
 dl div{background:var(--panel-2);border:1px solid var(--line);border-radius:9px;padding:.55rem .65rem;display:flex;flex-direction:column;gap:.15rem;min-width:0}
-dl dd{order:-1;margin:0;font-weight:700;font-size:1.02rem;overflow-wrap:anywhere}
+dl dd{margin:0;font-weight:700;font-size:1.02rem;overflow-wrap:anywhere}
 dl dt{color:var(--muted);font-size:.82rem;overflow-wrap:anywhere}
 dl .metric-rows{grid-column:1/-1}
 .metric-rows ul{padding-left:1rem;margin:.2rem 0 0;font-size:.9rem;font-weight:400;color:var(--ink-2)}
 dl .metric-unavailable dd{color:var(--muted);font-weight:400;font-size:.88rem}
-.ecovacs-stats dd{order:0}
 .card-actions,.manage-footer{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.8rem}
 .card-actions button{font-size:.83rem;padding:.32rem .55rem}
 .ecovacs-controls{margin-top:.8rem;border-top:1px solid var(--line);padding-top:.6rem}
@@ -253,7 +252,7 @@ dialog fieldset .actions{margin-top:.5rem}
 .emporia-hit.drill{cursor:pointer}
 .emporia-hit.drill:hover{fill:rgb(255 255 255 / 5%)}
 .circuit-list{display:grid;gap:.3rem;margin-top:.7rem}
-.circuit-row{display:grid;grid-template-columns:minmax(90px,200px) 1fr auto;gap:.6rem;align-items:center;font-size:.9rem}
+.circuit-row{display:flex;flex-direction:column;gap:.3rem;font-size:.9rem}
 .circuit-name{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .circuit-bar{display:block;background:var(--panel-2);border:1px solid var(--line);border-radius:6px;height:14px;overflow:hidden}
 .circuit-fill{display:block;height:100%;background:var(--accent)}
@@ -262,11 +261,10 @@ dialog fieldset .actions{margin-top:.5rem}
 /* ---------- Unraid banner ---------- */
 #unraid-banner{position:fixed;left:232px;right:0;bottom:0;z-index:20;display:flex;gap:1.2rem;justify-content:center;align-items:center;flex-wrap:wrap;padding:.6rem 1rem;background:rgb(13 20 32 / 96%);border-top:1px solid var(--line);backdrop-filter:blur(4px)}
 .banner-cell{display:flex;flex-direction:column;align-items:center;gap:.15rem}
-.banner-row{display:flex;align-items:center;gap:.5rem}
 .banner-label{color:var(--muted);font-size:.8rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}
 .banner-graph{width:260px;height:56px;color:var(--accent)}
 .banner-graph polyline{fill:none;stroke:currentColor;stroke-width:1.5;opacity:.9}
-.banner-value{font-weight:650;min-width:3.6em;text-align:right}
+.banner-value{font-weight:650}
 body.banner-visible .shell{padding-bottom:calc(var(--banner-h,5rem) + 1rem)}
 
 /* ---------- Responsive: sidebar becomes a top bar ---------- */
