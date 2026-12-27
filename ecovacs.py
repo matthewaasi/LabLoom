@@ -32,6 +32,7 @@ with mocks in tests.
 """
 import asyncio
 import hashlib
+import html
 import hmac
 import inspect
 import time
@@ -208,6 +209,61 @@ def _strip_svg_style(svg):
     return re.sub(r'<style[^>]*>.*?</style>', '', svg, flags=re.DOTALL)
 
 
+def _map_rotation_degrees(device_map):
+    """Clockwise rotation deebot-client applied, 0 when it cannot be read."""
+    rotation = getattr(getattr(device_map, '_map_data', None), '_rotation', None)
+    if rotation is None:
+        return 0
+    degrees = {'DEG_0': 0, 'DEG_90': 90, 'DEG_180': 180, 'DEG_270': 270}.get(getattr(rotation, 'name', ''))
+    if degrees is None:
+        try:
+            degrees = int(rotation) % 360
+        except (TypeError, ValueError):
+            degrees = 0
+    return degrees if degrees in (0, 90, 180, 270) else 0
+
+
+def _room_label_point(coordinates, degrees=0):
+    """Centroid of a room polygon in SVG units, using deebot-client's transform."""
+    points = []
+    for spec in str(coordinates or '').split(';'):
+        parts = spec.split(',')
+        if len(parts) != 2:
+            continue
+        try:
+            points.append((float(parts[0]), float(parts[1])))
+        except ValueError:
+            continue
+    if not points:
+        return None
+    x = sum(p[0] for p in points) / len(points)
+    y = sum(p[1] for p in points) / len(points)
+    if degrees == 90:
+        return (y / 50, x / 50)
+    if degrees == 180:
+        return (-x / 50, y / 50)
+    if degrees == 270:
+        return (-y / 50, -x / 50)
+    return (x / 50, -y / 50)
+
+
+def _add_room_labels(svg, rooms, degrees=0):
+    """Inject a <text> label at each room polygon's centroid."""
+    if not svg or '</svg>' not in svg:
+        return svg
+    labels = []
+    for room in rooms or []:
+        point = _room_label_point(room.get('coordinates', ''), degrees)
+        if point and room.get('name'):
+            labels.append(
+                f'<text class="ecovacs-room-label" x="{point[0]:.1f}" y="{point[1]:.1f}">'
+                f'{html.escape(str(room["name"]))}</text>')
+    if not labels:
+        return svg
+    cut = svg.rfind('</svg>')
+    return svg[:cut] + ''.join(labels) + svg[cut:]
+
+
 class _Session:
     """One persistent asyncio/deebot-client session for an account + device."""
 
@@ -286,7 +342,8 @@ class _Session:
             self._set('clean_count', event.count)
 
         async def on_rooms(event):
-            self.rooms = [{'id': room.id, 'name': room.name} for room in event.rooms]
+            self.rooms = [{'id': room.id, 'name': room.name,
+                           'coordinates': getattr(room, 'coordinates', '')} for room in event.rooms]
             self._set('map_id', event.map_id)
 
         # Subscribing to MapChangedEvent enables the map: deebot-client only
@@ -427,7 +484,11 @@ class _Session:
             # Map data arrives over MQTT in response to refresh(); give the
             # outline, positions, and trace a moment to land before rendering.
             await asyncio.sleep(2)
-            return _strip_svg_style(device_map.get_svg_map())
+            svg = _strip_svg_style(device_map.get_svg_map())
+            # __dict__ lookup: self.rooms is also the method name, so getattr
+            # would return the bound method on a session built without __init__.
+            return _add_room_labels(svg, self.__dict__.get('rooms', []),
+                                    _map_rotation_degrees(device_map))
         except Exception as error:
             raise EcoVacsError(f'Could not render the map: {type(error).__name__}.') from error
 

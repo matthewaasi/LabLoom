@@ -401,12 +401,15 @@ function ecovacsControls(service, result) {
   roomForm.append(settings);
   panel.append(roomForm);
 
+  const dockBox = element('div', undefined, 'ecovacs-dock-controls');
+  dockBox.append(element('strong', 'Dock Controls'));
   const station = element('div', undefined, 'card-actions');
   station.append(
     button('Empty dustbin', () => ecovacsAction(service, 'station', {station: 'empty'})),
     button('Wash mop', () => ecovacsAction(service, 'station', {station: 'wash_mop'})),
     button('Dry mop', () => ecovacsAction(service, 'station', {station: 'dry_mop'})));
-  panel.append(station);
+  dockBox.append(station);
+  panel.append(dockBox);
 
   const scenarioBox = element('div', undefined, 'ecovacs-scenarios');
   scenarioBox.append(element('strong', 'Saved app scenarios'));

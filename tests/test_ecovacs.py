@@ -225,6 +225,29 @@ class MapTests(unittest.TestCase):
         self.assertIsNone(ecovacs._strip_svg_style(None))
         self.assertEqual(ecovacs._strip_svg_style(''), '')
 
+    def test_map_svg_adds_room_labels_at_polygon_centroids(self):
+        session = self._session_with_map('<svg viewBox="0 0 100 100"></svg>')
+        session.rooms = [{'id': 6, 'name': 'Kitchen', 'coordinates': '0,0;100,0;100,100;0,100'}]
+        self.assertEqual(
+            asyncio.run(session._map_svg()),
+            '<svg viewBox="0 0 100 100">'
+            '<text class="ecovacs-room-label" x="1.0" y="-1.0">Kitchen</text></svg>')
+
+    def test_room_label_point_rotates_with_map(self):
+        self.assertEqual(ecovacs._room_label_point('0,0;100,0;100,100;0,100', 90), (1.0, 1.0))
+        self.assertEqual(ecovacs._room_label_point('0,0;100,0;100,100;0,100', 180), (-1.0, 1.0))
+        self.assertEqual(ecovacs._room_label_point('0,0;100,0;100,100;0,100', 270), (-1.0, -1.0))
+        self.assertIsNone(ecovacs._room_label_point(''))
+        self.assertIsNone(ecovacs._room_label_point('not,a,polygon'))
+
+    def test_add_room_labels_escapes_names_and_skips_nameless(self):
+        svg = ecovacs._add_room_labels(
+            '<svg></svg>',
+            [{'id': 1, 'name': 'Matt\'s <Office>', 'coordinates': '0,0;50,0;50,50;0,50'},
+             {'id': 2, 'name': '', 'coordinates': '0,0;50,0;50,50;0,50'}])
+        self.assertIn("Matt&#x27;s &lt;Office&gt;", svg)
+        self.assertEqual(svg.count('<text '), 1)
+
     def test_map_svg_without_map_capability_raises(self):
         session = object.__new__(ecovacs._Session)
         session._device = types.SimpleNamespace(map=None)
