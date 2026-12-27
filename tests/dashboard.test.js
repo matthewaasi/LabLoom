@@ -38,7 +38,7 @@ function dashboard() {
   `, context);
 }
 
-test('Emporia dashboard cards show status only; other cards keep their metrics', () => {
+test('Emporia dashboard cards show their metrics', () => {
   const app = dashboard();
   const tags = (node, found = []) => {
     found.push(node.tagName);
@@ -47,11 +47,27 @@ test('Emporia dashboard cards show status only; other cards keep their metrics',
   };
   const emporiaCard = app.card({id: 'vue', kind: 'emporia_vue', name: 'Vue', url: '',
     snapshot: {status: 'online', metrics: {Power: '100 W', 'Circuit breakdown': ['A 1 W']}}});
-  assert.equal(tags(emporiaCard).includes('DL'), false);
+  assert.equal(tags(emporiaCard).includes('DL'), true);
   assert.equal(emporiaCard.children[0].children.at(-1).textContent, 'Online');
-  const plexCard = app.card({id: 'plex', kind: 'plex', name: 'Plex', url: '',
-    snapshot: {status: 'online', metrics: {Streams: '2'}}});
-  assert.equal(tags(plexCard).includes('DL'), true);
+});
+
+test('EcoVacs dashboard cards show status only, with no controls', () => {
+  const app = dashboard();
+  const classes = (node, found = []) => {
+    if (node.className) found.push(node.className);
+    node.children.forEach(child => classes(child, found));
+    return found;
+  };
+  const tags = (node, found = []) => {
+    found.push(node.tagName);
+    node.children.forEach(child => tags(child, found));
+    return found;
+  };
+  const card = app.card({id: 'bot', kind: 'ecovacs', name: 'EcoVacs T90 Pro Omni', url: '',
+    snapshot: {status: 'online', metrics: {Battery: '100%', 'Robot state': 'Docked'}}});
+  assert.equal(classes(card).includes('ecovacs-controls'), false);
+  assert.equal(tags(card).includes('DL'), true);
+  assert.equal(card.children[0].children.at(-1).textContent, 'Online');
 });
 
 test('sparklines expire, recover from errors and skip non-history services', async () => {
