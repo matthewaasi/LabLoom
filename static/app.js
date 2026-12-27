@@ -554,6 +554,9 @@ function card(service) {
   top.append(element('span', status[result.status] || 'Checking', 'status ' + (result.status || 'pending')));
   article.append(top);
   if (result.error) article.append(element('p', result.error, 'card-error'));
+  // Emporia cards are status-only on the dashboard: no metric tiles, circuit
+  // breakdown, or sparklines. All detail and controls stay on the Emporia page.
+  if (!(service.kind in EMPORIA_LABELS)) {
   const metrics = element('dl');
   const notes = result.notes || {};
   for (const [name, value] of Object.entries(result.metrics || {})) {
@@ -577,6 +580,7 @@ function card(service) {
     metrics.append(metric);
   }
   if (metrics.children.length) article.append(metrics);
+  }
   if (service.kind === 'ecovacs') article.append(ecovacsControls(service, result));
   if (state.manage) {
     const actions = element('div', undefined, 'card-actions');

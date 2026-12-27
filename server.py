@@ -38,7 +38,7 @@ import updates
 from adapters import CATALOG, ECOVACS, EMPORIA
 from metrics import METRICS, OPTIONS, collect_metrics, selected, unraid_numeric
 
-VERSION = '3.1.2.1'
+VERSION = '3.1.3'
 DATA = Path(os.getenv('LABLOOM_DATA', '/data'))
 STATIC = Path(__file__).parent / 'static'
 LOGO = Path(__file__).parent / 'assets' / 'labloom-icon.png'

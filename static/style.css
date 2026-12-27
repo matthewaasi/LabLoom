@@ -144,6 +144,40 @@ body.banner-visible{--banner-gap:calc(var(--banner-h,5rem) + 1rem)}
 .spark polyline{fill:none;stroke:currentColor;stroke-width:1.5;opacity:.85}
 .spark text{fill:var(--muted);font-size:8px}
 
+/* ---------- Dashboard (Overview) only: dense, wall-of-cards ---------- */
+/* Scoped to #dashboard so the sidebar, Emporia and EcoVacs pages keep their spacing. */
+#dashboard{margin-top:-.55rem}
+#dashboard .heading{gap:.75rem;margin-bottom:.6rem}
+#dashboard h1{font-size:1.25rem}
+#dashboard .heading p{margin-top:.15rem;font-size:.85rem}
+#dashboard .filter{min-width:min(240px,100%);font-size:.8rem}
+#dashboard .filter input{padding:.35rem .5rem}
+#dashboard .group{margin-bottom:.6rem}
+#dashboard .group-title{gap:.35rem;font-size:.75rem;margin-bottom:.3rem;padding-bottom:.3rem}
+#dashboard .count{padding:.05rem .4rem;font-size:.7rem}
+#dashboard .grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:.5rem}
+#dashboard .card{padding:.5rem .6rem;border-radius:8px}
+#dashboard .empty{padding:1rem}
+#dashboard .card-head{gap:.4rem}
+#dashboard .badge,#dashboard .service-icon{flex-basis:26px;width:26px;height:26px;border-radius:6px}
+#dashboard .service-icon{padding:2px}
+#dashboard .card-name{font-size:.88rem}
+#dashboard .status{gap:.3rem;font-size:.75rem}
+#dashboard .status::before{width:6px;height:6px}
+#dashboard .card-error{margin-top:.4rem;padding:.35rem .45rem;font-size:.8rem}
+#dashboard dl{grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:.3rem;margin-top:.45rem}
+#dashboard dl div{padding:.3rem .4rem;border-radius:6px;gap:.05rem}
+#dashboard dl dd{font-size:.92rem}
+#dashboard dl dt{font-size:.72rem}
+#dashboard .metric-rows ul{padding-left:.8rem;margin-top:.1rem;font-size:.8rem}
+#dashboard dl .metric-unavailable dd{font-size:.8rem}
+#dashboard .card-actions{margin-top:.45rem;gap:.3rem}
+#dashboard .card-actions button{font-size:.75rem;padding:.2rem .4rem}
+#dashboard .spark{height:18px;margin-top:.15rem}
+#dashboard .update-banner{margin:.4rem 0;padding:.4rem .5rem}
+#dashboard .update-row{margin:.25rem 0}
+#dashboard .manage-footer{margin-top:.6rem}
+
 /* ---------- Forms & dialogs ---------- */
 label{display:grid;gap:.3rem;font-size:.88rem;color:var(--ink-2);margin:.6rem 0}
 input,select{width:100%;background:var(--panel-2);color:var(--ink);border:1px solid var(--line-strong);border-radius:8px;padding:.5rem .65rem}

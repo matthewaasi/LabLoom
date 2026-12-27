@@ -11,6 +11,11 @@ function dashboard() {
   const elements = new Map();
   const document = {
     addEventListener() {},
+    createElement(tag) {
+      return { tagName: tag.toUpperCase(), children: [], dataset: {},
+        append(...nodes) { this.children.push(...nodes); },
+        setAttribute() {}, querySelector() { return null; }, classList: { toggle() {} } };
+    },
     querySelectorAll() { return []; },
     querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, {
@@ -29,9 +34,25 @@ function dashboard() {
                       {id: 'plex', kind: 'plex', snapshot: {status: 'online'}}];
     state.metrics = {emporia_vue: [{id: 'power', label: 'Power'}]};
     ({state, emporia, loadSeries, loadEmporia, emporiaWindow, emporiaDrill, emporiaLiveSeries, showSession,
-      unraidBuffers, $, setApi(fn) { api = fn; }})
+      unraidBuffers, $, card, setApi(fn) { api = fn; }})
   `, context);
 }
+
+test('Emporia dashboard cards show status only; other cards keep their metrics', () => {
+  const app = dashboard();
+  const tags = (node, found = []) => {
+    found.push(node.tagName);
+    node.children.forEach(child => tags(child, found));
+    return found;
+  };
+  const emporiaCard = app.card({id: 'vue', kind: 'emporia_vue', name: 'Vue', url: '',
+    snapshot: {status: 'online', metrics: {Power: '100 W', 'Circuit breakdown': ['A 1 W']}}});
+  assert.equal(tags(emporiaCard).includes('DL'), false);
+  assert.equal(emporiaCard.children[0].children.at(-1).textContent, 'Online');
+  const plexCard = app.card({id: 'plex', kind: 'plex', name: 'Plex', url: '',
+    snapshot: {status: 'online', metrics: {Streams: '2'}}});
+  assert.equal(tags(plexCard).includes('DL'), true);
+});
 
 test('sparklines expire, recover from errors and skip non-history services', async () => {
   const app = dashboard();
