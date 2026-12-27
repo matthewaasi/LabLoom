@@ -109,7 +109,8 @@ dl .metric-unavailable dd{color:var(--muted);font-weight:400;font-size:.88rem}
 .ecovacs-map-wrap,.ecovacs-aside{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem;box-shadow:var(--shadow-sm)}
 .ecovacs-map-head{display:flex;justify-content:space-between;align-items:center;gap:.6rem;margin-bottom:.6rem}
 .ecovacs-map-head button{font-size:.83rem;padding:.32rem .55rem}
-#ecovacs-map{height:calc(100dvh - 15rem);min-height:320px;overflow:hidden}
+#ecovacs-map{height:calc(100dvh - 15rem - var(--banner-gap,0px));min-height:320px;overflow:hidden}
+body.banner-visible{--banner-gap:calc(var(--banner-h,5rem) + 1rem)}
 #ecovacs-map svg{width:100%;height:100%;display:block;background:#e8eef5;border-radius:8px}
 #ecovacs-map p{color:var(--muted)}
 /* deebot-client map classes, restyled app-style on a light ground (its inline <style> is stripped server-side: CSP blocks it). */
@@ -133,7 +134,7 @@ dl .metric-unavailable dd{color:var(--muted);font-weight:400;font-size:.88rem}
 #ecovacs-map .ecovacs-room-label rect{fill:none;stroke:#334155;stroke-width:1.2}
 #ecovacs-map .ecovacs-room-label text{fill:#334155;font-size:12px;font-weight:650;dominant-baseline:central}
 .ecovacs-aside .ecovacs-controls{border-top:0;padding-top:0;margin-top:0}
-@media (max-width:900px){.ecovacs-page{grid-template-columns:1fr}#ecovacs-map{height:min(70dvh,720px)}}
+@media (max-width:900px){.ecovacs-page{grid-template-columns:1fr}#ecovacs-map{height:min(calc(70dvh - var(--banner-gap,0px)),720px)}}
 .update-banner{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.8rem 0;padding:.6rem .8rem;border:1px solid var(--line-strong);border-radius:8px;background:var(--chip)}
 .update-row{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.4rem 0}
 .update-row button{font-size:.83rem;padding:.32rem .55rem}
